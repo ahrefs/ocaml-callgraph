@@ -1,0 +1,4 @@
+(executable
+ (public_name cg)
+ (name main)
+ (libraries cg compiler-libs.toplevel))
