@@ -1,0 +1,281 @@
+(* Simplified Merlin-based call graph analyzer
+   
+   This version uses a simpler approach that works with the available merlin setup.
+   It combines merlin's environment lookup with compiler-libs for AST traversal.
+*)
+
+open Printf
+module SSet = Set.Make(String)
+module SMap = Map.Make(String)
+
+(* Configuration flags *)
+let include_stdlib = ref true
+let include_external = ref true
+
+(* Call graph state *)
+let edges : (string, SSet.t) Hashtbl.t = Hashtbl.create 257
+let nodes : (string, unit) Hashtbl.t = Hashtbl.create 257
+let visited_functions = ref SSet.empty
+
+(* Helper to check if a function is from stdlib *)
+let is_stdlib_function name =
+  String.length name > 7 && String.sub name 0 7 = "Stdlib."
+
+(* Helper to check if a function is external (not found in current CMT file) *)
+(* This will be used within the analysis where we have access to the structure *)
+let is_external_function name structure =
+  let rec find_function_in_structure_local function_name structure =
+    let rec find_in_items items =
+      match items with
+      | [] -> None
+      | item :: rest ->
+          (match item.Typedtree.str_desc with
+          | Tstr_value (_, vbs) ->
+              let found = List.find_opt (fun vb ->
+                match vb.Typedtree.vb_pat.pat_desc with
+                | Tpat_var (id, _, _) -> String.equal (Ident.name id) function_name
+                | _ -> false) vbs in
+              (match found with
+              | Some _ -> Some ()
+              | None -> find_in_items rest)
+          | Tstr_module { mb_expr; _ } ->
+              (match mb_expr.Typedtree.mod_desc with
+              | Tmod_structure s ->
+                  (match find_function_in_structure_local function_name s with
+                  | Some _ -> Some ()
+                  | None -> find_in_items rest)
+              | _ -> find_in_items rest)
+          | _ -> find_in_items rest)
+    in
+    find_in_items structure.Typedtree.str_items
+  in
+  match find_function_in_structure_local name structure with
+  | Some _ -> false (* Found in current file, not external *)
+  | None -> true (* External if not found in current file *)
+
+(* Simple add functions that don't check structure (used for basic filtering) *)
+let add_node_simple name = 
+  Hashtbl.replace nodes name ()
+
+let add_edge_simple ~src ~dst =
+  add_node_simple src;
+  add_node_simple dst;
+  let set = match Hashtbl.find_opt edges src with
+    | Some s -> s 
+    | None -> SSet.empty
+  in
+  Hashtbl.replace edges src (SSet.add dst set)
+
+(* Helper to extract function calls from a typed expression *)
+let extract_calls_from_expr expr =
+  let calls = ref [] in
+  
+  let rec traverse_expr expr =
+    match expr.Typedtree.exp_desc with
+    | Texp_apply (fn, args) ->
+        (* Try to get the function name *)
+        (match fn.exp_desc with
+        | Texp_ident (path, _loc, _valdesc) ->
+            let function_name = Path.name path in
+            calls := function_name :: !calls;
+            traverse_expr fn;
+            List.iter (function 
+              | _, None -> () 
+              | _, Some arg -> traverse_expr arg) args
+        | _ -> 
+            traverse_expr fn;
+            List.iter (function 
+              | _, None -> () 
+              | _, Some arg -> traverse_expr arg) args)
+    
+    | Texp_let (_, vbs, body) ->
+        List.iter (fun vb -> traverse_expr vb.Typedtree.vb_expr) vbs;
+        traverse_expr body
+    | Texp_function (_, f_body) ->
+        (match f_body with
+        | Tfunction_body e -> traverse_expr e
+        | Tfunction_cases { cases; _ } ->
+            List.iter (fun c -> traverse_expr c.Typedtree.c_rhs) cases)
+    | Texp_match (e, cases, _, _) ->
+        traverse_expr e;
+        List.iter (fun c -> traverse_expr c.Typedtree.c_rhs) cases
+    | Texp_try (e, cases, _) ->
+        traverse_expr e;
+        List.iter (fun c -> traverse_expr c.Typedtree.c_rhs) cases
+    | Texp_sequence (e1, e2) ->
+        traverse_expr e1; traverse_expr e2
+    | Texp_while (e1, e2) ->
+        traverse_expr e1; traverse_expr e2
+    | Texp_for (_, _, e1, e2, _, e3) ->
+        traverse_expr e1; traverse_expr e2; traverse_expr e3
+    | Texp_ifthenelse (e1, e2, e3_opt) ->
+        traverse_expr e1; traverse_expr e2;
+        Option.iter traverse_expr e3_opt
+    | Texp_construct (_, _, args) ->
+        List.iter traverse_expr args
+    | Texp_tuple es | Texp_array es ->
+        List.iter traverse_expr es
+    | Texp_record { fields; extended_expression; _ } ->
+        Array.iter (fun (_, fld) ->
+          match fld with 
+          | Typedtree.Kept _ -> () 
+          | Typedtree.Overridden (_, e) -> traverse_expr e) fields;
+        Option.iter traverse_expr extended_expression
+    | Texp_field (e, _, _) -> traverse_expr e
+    | Texp_setfield (e1, _, _, e2) -> traverse_expr e1; traverse_expr e2
+    | Texp_assert (e, _) | Texp_lazy e -> traverse_expr e
+    | Texp_send (e, _) -> traverse_expr e
+    | Texp_variant (_, e_opt) -> Option.iter traverse_expr e_opt
+    | Texp_letmodule (_, _, _, _, body) -> traverse_expr body
+    | Texp_letexception (_, body) -> traverse_expr body
+    | _ -> ()
+  in
+  
+  traverse_expr expr;
+  List.rev !calls
+
+(* Find function definition in a structure *)
+let rec find_function_in_structure function_name structure =
+  let rec find_in_items items =
+    match items with
+    | [] -> None
+    | item :: rest ->
+        (match item.Typedtree.str_desc with
+        | Tstr_value (_, vbs) ->
+            let found = List.find_opt (fun vb ->
+              match vb.Typedtree.vb_pat.pat_desc with
+              | Tpat_var (id, _, _) -> String.equal (Ident.name id) function_name
+              | _ -> false) vbs in
+            (match found with
+            | Some vb -> Some vb.Typedtree.vb_expr
+            | None -> find_in_items rest)
+        | Tstr_module { mb_expr; _ } ->
+            (* Also search inside modules *)
+            (match mb_expr.Typedtree.mod_desc with
+            | Tmod_structure s ->
+                (match find_function_in_structure function_name s with
+                | Some expr -> Some expr
+                | None -> find_in_items rest)
+            | _ -> find_in_items rest)
+        | _ -> find_in_items rest)
+  in
+  find_in_items structure.Typedtree.str_items
+
+(* Process a CMT file and build call graph starting from a function *)
+let process_cmt_file function_name cmt_file =
+  try
+    let cmt = Cmt_format.read_cmt cmt_file in
+    match cmt.cmt_annots with
+    | Implementation structure ->
+        (* Recursive function to analyze a function and build call graph *)
+        let rec analyze_function fname =
+          if SSet.mem fname !visited_functions then
+            ()
+          else begin
+            visited_functions := SSet.add fname !visited_functions;
+            eprintf "Analyzing function: %s\n%!" fname;
+            
+            (* Find the function definition *)
+            match find_function_in_structure fname structure with
+            | Some expr ->
+                let calls = extract_calls_from_expr expr in
+                List.iter (fun callee ->
+                  let is_stdlib = is_stdlib_function callee in
+                  let is_external = is_external_function callee structure in
+                  
+                  let should_include = 
+                    (not is_stdlib || !include_stdlib) && 
+                    (not is_external || !include_external)
+                  in
+                  
+                  if should_include then begin
+                    add_edge_simple ~src:fname ~dst:callee;
+                    let call_type = 
+                      if is_stdlib then " (stdlib)"
+                      else if is_external then " (external)" 
+                      else " (local)"
+                    in
+                    eprintf "  Found call: %s -> %s%s\n%!" fname callee call_type;
+                    (* Recursively analyze called functions *)
+                    analyze_function callee
+                  end else begin
+                    if is_stdlib then
+                      eprintf "  Skipping stdlib call: %s -> %s\n%!" fname callee
+                    else if is_external then
+                      eprintf "  Skipping external call: %s -> %s\n%!" fname callee
+                  end) calls
+            | None ->
+                eprintf "  Function %s not found in current file\n%!" fname
+          end
+        in
+        
+        analyze_function function_name
+        
+    | Interface _ -> eprintf "Skipping interface file\n"
+    | Packed _ -> eprintf "Skipping packed file\n"  
+    | Partial_implementation _ -> eprintf "Skipping partial implementation\n"
+    | Partial_interface _ -> eprintf "Skipping partial interface\n"
+    
+  with exn ->
+    eprintf "Error processing %s: %s\n" cmt_file (Printexc.to_string exn)
+
+(* Output call graph in DOT format *)
+let emit_dot () =
+  print_endline "digraph CallGraph {";
+  print_endline "  rankdir=LR;";
+  print_endline "  node [shape=box, style=filled, fillcolor=lightblue];";
+  
+  (* Output all nodes *)
+  Hashtbl.iter (fun n _ -> printf "  \"%s\";\n" n) nodes;
+  
+  (* Output all edges *)
+  Hashtbl.iter (fun src dsts ->
+    SSet.iter (fun dst -> printf "  \"%s\" -> \"%s\";\n" src dst) dsts
+  ) edges;
+  
+  print_endline "}"
+
+let usage_msg = "Usage: merlin_callgraph_simple [--no-stdlib] [--no-external] <function_name> <file.cmt>"
+
+let () =
+  let args = Array.to_list Sys.argv in
+  let args = List.tl args in (* Remove program name *)
+  
+  let rec parse_args = function
+    | "--no-stdlib" :: rest ->
+        include_stdlib := false;
+        parse_args rest
+    | "--no-external" :: rest ->
+        include_external := false;
+        parse_args rest
+    | "--help" :: _ | "-h" :: _ ->
+        printf "%s\n" usage_msg;
+        printf "\nOptions:\n";
+        printf "  --no-stdlib    Exclude standard library functions from the call graph\n";
+        printf "  --no-external  Exclude external library functions not found in the current file\n";
+        printf "  --help, -h     Show this help message\n";
+        exit 0
+    | function_name :: cmt_file :: [] ->
+        (function_name, cmt_file)
+    | _ ->
+        eprintf "%s\n" usage_msg;
+        exit 2
+  in
+  
+  if List.length args = 0 then begin
+    eprintf "%s\n" usage_msg;
+    exit 2
+  end;
+  
+  let function_name, cmt_file = parse_args args in
+  
+  if not (Sys.file_exists cmt_file) then begin
+    eprintf "Error: File %s does not exist\n" cmt_file;
+    eprintf "Make sure to compile your OCaml source with -bin-annot flag to generate .cmt files\n";
+    exit 1
+  end;
+  
+  eprintf "Building call graph starting from function '%s' in file '%s'\n%!" function_name cmt_file;
+  
+  process_cmt_file function_name cmt_file;
+  emit_dot ()

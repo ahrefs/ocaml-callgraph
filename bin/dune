@@ -1,4 +1,9 @@
 (executable
  (public_name cg)
  (name main)
- (libraries cg compiler-libs.toplevel))
+ (libraries compiler-libs.toplevel))
+
+(executable
+ (public_name merlin-cg-simple)
+ (name merlin_callgraph_simple)
+ (libraries compiler-libs.toplevel))
