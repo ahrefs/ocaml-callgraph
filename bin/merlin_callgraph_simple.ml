@@ -21,37 +21,34 @@ let visited_functions = ref SSet.empty
 let is_stdlib_function name =
   String.length name > 7 && String.sub name 0 7 = "Stdlib."
 
-(* Helper to check if a function is external (not found in current CMT file) *)
-(* This will be used within the analysis where we have access to the structure *)
-let is_external_function name structure =
-  let rec find_function_in_structure_local function_name structure =
-    let rec find_in_items items =
-      match items with
-      | [] -> None
-      | item :: rest ->
-          (match item.Typedtree.str_desc with
-          | Tstr_value (_, vbs) ->
-              let found = List.find_opt (fun vb ->
-                match vb.Typedtree.vb_pat.pat_desc with
-                | Tpat_var (id, _, _) -> String.equal (Ident.name id) function_name
-                | _ -> false) vbs in
-              (match found with
-              | Some _ -> Some ()
-              | None -> find_in_items rest)
-          | Tstr_module { mb_expr; _ } ->
-              (match mb_expr.Typedtree.mod_desc with
-              | Tmod_structure s ->
-                  (match find_function_in_structure_local function_name s with
-                  | Some _ -> Some ()
-                  | None -> find_in_items rest)
-              | _ -> find_in_items rest)
-          | _ -> find_in_items rest)
-    in
-    find_in_items structure.Typedtree.str_items
-  in
-  match find_function_in_structure_local name structure with
-  | Some _ -> false (* Found in current file, not external *)
-  | None -> true (* External if not found in current file *)
+(* Helper to check if a function is from an external opam library *)
+(* This checks for common external library patterns *)
+let is_external_library_function name =
+  (* Skip stdlib - it's handled separately *)
+  if is_stdlib_function name then
+    false
+  (* Check if the name contains a module path (has a dot) *)
+  else if not (String.contains name '.') then
+    false (* Simple names without dots are likely local *)
+  else
+    (* Common external library module prefixes from opam packages *)
+    let external_prefixes = [
+      "Base."; "Core."; "Core_kernel."; "Async."; "Lwt.";
+      "Yojson."; "Re."; "Str."; "Unix."; "Bytes.";
+      "Bigarray."; "Digest."; "Filename."; "Format.";
+      "Hashtbl."; "Map."; "Set."; "String.";
+      "Array."; "Buffer."; "Queue."; "Stack."; "List.";
+      "Result."; "Option."; "Either."; "Printf.";
+      "Scanf."; "Random."; "Sys."; "Char."; "Int.";
+      "Int32."; "Int64."; "Float."; "Bool.";
+      "Cmdliner."; "Alcotest."; "Logs."; "Fmt.";
+      (* Add more as needed *)
+    ] in
+
+    (* Check if it matches known external library patterns *)
+    List.exists (fun prefix ->
+      String.length name >= String.length prefix &&
+      String.sub name 0 (String.length prefix) = prefix) external_prefixes
 
 (* Simple add functions that don't check structure (used for basic filtering) *)
 let add_node_simple name = 
@@ -181,18 +178,18 @@ let process_cmt_file function_name cmt_file =
                 let calls = extract_calls_from_expr expr in
                 List.iter (fun callee ->
                   let is_stdlib = is_stdlib_function callee in
-                  let is_external = is_external_function callee structure in
-                  
-                  let should_include = 
-                    (not is_stdlib || !include_stdlib) && 
-                    (not is_external || !include_external)
+                  let is_external_lib = is_external_library_function callee in
+
+                  let should_include =
+                    (not is_stdlib || !include_stdlib) &&
+                    (not is_external_lib || !include_external)
                   in
-                  
+
                   if should_include then begin
                     add_edge_simple ~src:fname ~dst:callee;
-                    let call_type = 
+                    let call_type =
                       if is_stdlib then " (stdlib)"
-                      else if is_external then " (external)" 
+                      else if is_external_lib then " (external-lib)"
                       else " (local)"
                     in
                     eprintf "  Found call: %s -> %s%s\n%!" fname callee call_type;
@@ -201,8 +198,8 @@ let process_cmt_file function_name cmt_file =
                   end else begin
                     if is_stdlib then
                       eprintf "  Skipping stdlib call: %s -> %s\n%!" fname callee
-                    else if is_external then
-                      eprintf "  Skipping external call: %s -> %s\n%!" fname callee
+                    else if is_external_lib then
+                      eprintf "  Skipping external library call: %s -> %s\n%!" fname callee
                   end) calls
             | None ->
                 eprintf "  Function %s not found in current file\n%!" fname
@@ -251,8 +248,8 @@ let () =
     | "--help" :: _ | "-h" :: _ ->
         printf "%s\n" usage_msg;
         printf "\nOptions:\n";
-        printf "  --no-stdlib    Exclude standard library functions from the call graph\n";
-        printf "  --no-external  Exclude external library functions not found in the current file\n";
+        printf "  --no-stdlib    Exclude standard library (Stdlib.*) functions from the call graph\n";
+        printf "  --no-external  Exclude external opam library functions (Base, Core, Lwt, etc.)\n";
         printf "  --help, -h     Show this help message\n";
         exit 0
     | function_name :: cmt_file :: [] ->
