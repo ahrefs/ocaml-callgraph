@@ -9,8 +9,8 @@ This tool analyzes compiled type annotation (`.cmt`) files to trace function cal
 - **Function-centric analysis**: Start from a named function and recursively follow the call chain
 - **Dynamic external library detection**: Automatically queries opam switch to detect ALL installed packages
 - **Configurable filtering** of standard library and external dependencies
-- **Clean output separation**: Debug logs to stderr, DOT graph to stdout
-- **DOT format output** for easy visualization with graphviz
+- **Multiple output formats**: DOT (Graphviz) and Graph::Easy (human-readable text)
+- **Clean output separation**: Debug logs to stderr, graph to stdout
 - **Pure compiler-libs implementation** - minimal dependencies
 
 ## Installation
@@ -40,7 +40,7 @@ This generates `myfile.cmt` which contains the typed AST needed for analysis.
 ### 2. Generate a Call Graph
 
 ```bash
-# Basic usage - analyze one function
+# Basic usage - analyze one function (DOT format by default)
 dune exec -- cg my_function myfile.cmt > graph.dot
 
 # Filter out stdlib functions for cleaner output
@@ -49,11 +49,16 @@ dune exec -- cg --no-stdlib my_function myfile.cmt > graph.dot
 # Show only local functions (exclude stdlib and external libraries)
 dune exec -- cg --no-stdlib --no-external my_function myfile.cmt > graph.dot
 
+# Output in Graph::Easy format (ASCII-friendly text format)
+dune exec -- cg --format grapheasy my_function myfile.cmt > graph.txt
+
 # Pipe directly to graphviz (debug logs go to stderr)
 dune exec -- cg --no-stdlib my_function myfile.cmt 2>/dev/null | dot -Tpng > graph.png
 ```
 
 ### 3. Visualize the Graph
+
+#### Using Graphviz (DOT format)
 
 ```bash
 # Generate PNG
@@ -70,6 +75,22 @@ xdg-open graph.png
 # https://edotor.net/
 ```
 
+#### Using Graph::Easy (text format)
+
+```bash
+# The Graph::Easy format is human-readable as-is:
+cat graph.txt
+
+# Or render as ASCII art (requires Graph::Easy perl module):
+graph-easy graph.txt
+
+# Convert to other formats:
+graph-easy graph.txt --as boxart
+graph-easy graph.txt --as svg > graph.svg
+```
+
+**Note**: Graph::Easy's ASCII layouter works best for simple, relatively linear call graphs. For complex graphs with many cycles and interconnections, the layouter may give up and not render all nodes/edges. In such cases, use DOT format with Graphviz for better results.
+
 ## Usage
 
 The `cg` tool performs function-centric call graph analysis:
@@ -78,9 +99,14 @@ The `cg` tool performs function-centric call graph analysis:
 cg [OPTIONS] <function_name> <file.cmt>
 
 Options:
-  --no-stdlib    Exclude Stdlib.* functions (List.map, Printf.printf, +, -, etc.)
-  --no-external  Exclude external opam packages (dynamically detected from opam switch)
-  --help, -h     Show help message
+  --no-stdlib       Exclude Stdlib.* functions (List.map, Printf.printf, +, -, etc.)
+  --no-external     Exclude external opam packages (dynamically detected from opam switch)
+  --format FORMAT   Output format: 'dot' (default) or 'grapheasy'
+  --help, -h        Show help message
+
+Formats:
+  dot               Graphviz DOT format (default) - for visualization with graphviz
+  grapheasy         Graph::Easy text format - human-readable, can be rendered as ASCII art
 ```
 
 **Features**:
@@ -91,10 +117,17 @@ Options:
 - Handles cycles gracefully with visited function tracking
 - Perfect for piping to graphviz
 
+**Output Format Recommendations**:
+- **DOT format** (default): Best for all graphs, especially complex ones with cycles. Use with Graphviz for visualization.
+- **Graph::Easy format**: Best for simple, relatively linear call graphs. ASCII art generation works well for small graphs but may fail on complex graphs with many cycles and interconnections.
+
 **Example**:
 ```bash
-# Analyze 'process_request' function, show only local calls
+# Analyze 'process_request' function, show only local calls (DOT format)
 cg --no-stdlib --no-external process_request server.cmt | dot -Tpng > graph.png
+
+# For simple graphs, Graph::Easy format provides nice ASCII art
+cg --format grapheasy --no-stdlib simple_function file.cmt | graph-easy
 ```
 
 ## Examples

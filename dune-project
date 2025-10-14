@@ -21,14 +21,14 @@
  (description "\
 OCaml Call Graph is a static analysis tool that builds function call graphs
 from OCaml source code. It analyzes compiled type annotation (.cmt) files to
-trace function calls and generates graphviz-compatible DOT output for visualization.
+trace function calls and generates output in multiple formats for visualization.
 
 Features:
 - Function-centric analysis: Start from a named function and recursively follow call chain
 - Dynamic external library detection: Automatically queries opam switch to detect ALL installed packages
 - Configurable filtering of standard library and external dependencies
-- Clean output separation: Debug logs to stderr, DOT graph to stdout
-- DOT format output for easy visualization with graphviz
+- Multiple output formats: DOT (Graphviz) and Graph::Easy (human-readable text)
+- Clean output separation: Debug logs to stderr, graph output to stdout
 - Handles cycles gracefully with visited function tracking
 
 The tool uses compiler-libs for AST traversal and dynamically queries the opam

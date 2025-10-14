@@ -13,14 +13,19 @@ open Printf
 module SSet = Set.Make(String)
 module SMap = Map.Make(String)
 
+(* Output format type *)
+type output_format = DOT | GraphEasy
+
 (* Configuration flags *)
 let include_stdlib = ref true
 let include_external = ref true
+let output_format = ref DOT
 
 (* Call graph state *)
 let edges : (string, SSet.t) Hashtbl.t = Hashtbl.create 257
 let nodes : (string, unit) Hashtbl.t = Hashtbl.create 257
 let visited_functions = ref SSet.empty
+let starting_function = ref ""
 
 (* Helper to check if a function is from stdlib *)
 let is_stdlib_function name =
@@ -255,7 +260,33 @@ let emit_dot () =
 
   print_endline "}"
 
-let usage_msg = "Usage: cg [--no-stdlib] [--no-external] <function_name> <file.cmt>"
+(* Output call graph in Graph::Easy format *)
+let emit_graph_easy () =
+  (* Graph::Easy format with flow and rank attributes *)
+  (* Set graph to flow south (top to bottom) *)
+  print_endline "graph {flow: south;}";
+  print_endline "";
+
+  (* Mark the starting function with rank=0 to place it at top *)
+  if !starting_function <> "" && Hashtbl.mem nodes !starting_function then begin
+    printf "[ %s ] {rank: 0;}\n" !starting_function;
+    print_endline ""
+  end;
+
+  (* Output all edges *)
+  Hashtbl.iter (fun src dsts ->
+    SSet.iter (fun dst ->
+      printf "[ %s ] -> [ %s ]\n" src dst
+    ) dsts
+  ) edges
+
+(* Emit output in the configured format *)
+let emit_output () =
+  match !output_format with
+  | DOT -> emit_dot ()
+  | GraphEasy -> emit_graph_easy ()
+
+let usage_msg = "Usage: cg [OPTIONS] <function_name> <file.cmt>"
 
 let () =
   let args = Array.to_list Sys.argv in
@@ -268,12 +299,24 @@ let () =
     | "--no-external" :: rest ->
         include_external := false;
         parse_args rest
+    | "--format" :: fmt :: rest ->
+        (match String.lowercase_ascii fmt with
+        | "dot" -> output_format := DOT
+        | "grapheasy" | "graph-easy" -> output_format := GraphEasy
+        | _ ->
+            eprintf "Error: Unknown format '%s'. Valid formats: dot, grapheasy\n" fmt;
+            exit 2);
+        parse_args rest
     | "--help" :: _ | "-h" :: _ ->
         printf "%s\n" usage_msg;
         printf "\nOptions:\n";
-        printf "  --no-stdlib    Exclude standard library (Stdlib.*) functions from the call graph\n";
-        printf "  --no-external  Exclude external opam library functions (dynamically detected from opam switch)\n";
-        printf "  --help, -h     Show this help message\n";
+        printf "  --no-stdlib       Exclude standard library (Stdlib.*) functions from the call graph\n";
+        printf "  --no-external     Exclude external opam library functions (dynamically detected from opam switch)\n";
+        printf "  --format FORMAT   Output format: 'dot' (default) or 'grapheasy'\n";
+        printf "  --help, -h        Show this help message\n";
+        printf "\nFormats:\n";
+        printf "  dot               Graphviz DOT format (default)\n";
+        printf "  grapheasy         Graph::Easy text format\n";
         exit 0
     | function_name :: cmt_file :: [] ->
         (function_name, cmt_file)
@@ -297,5 +340,8 @@ let () =
 
   eprintf "Building call graph starting from function '%s' in file '%s'\n%!" function_name cmt_file;
 
+  (* Store the starting function name for Graph::Easy root annotation *)
+  starting_function := function_name;
+
   process_cmt_file function_name cmt_file;
-  emit_dot ()
+  emit_output ()

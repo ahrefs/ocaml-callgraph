@@ -15,6 +15,8 @@ SOURCES := example.ml external_example.ml library_example.ml
 # Generated files
 CMT_FILES := $(SOURCES:.ml=.cmt)
 DOT_FILES := $(SOURCES:.ml=.dot)
+GRAPHEASY_FILES := $(SOURCES:.ml=.txt)
+ASCII_FILES := $(SOURCES:.ml=.ascii)
 PNG_FILES := $(SOURCES:.ml=.png)
 SVG_FILES := $(SOURCES:.ml=.svg)
 
@@ -23,7 +25,7 @@ EXAMPLE_FUNC := complex_function
 EXTERNAL_FUNC := main_caller
 LIBRARY_FUNC := mixed_caller
 
-.PHONY: all clean graphs images svg help build
+.PHONY: all clean graphs grapheasy ascii images svg help build
 
 # Default target
 all: graphs
@@ -34,6 +36,8 @@ help:
 	@echo ""
 	@echo "Targets:"
 	@echo "  all, graphs    - Build CMT files and generate DOT graphs"
+	@echo "  grapheasy      - Generate Graph::Easy text format files"
+	@echo "  ascii          - Generate ASCII art from Graph::Easy files (requires graph-easy)"
 	@echo "  images         - Generate PNG images from DOT files (requires graphviz)"
 	@echo "  svg            - Generate SVG images from DOT files (requires graphviz)"
 	@echo "  clean          - Remove all generated files"
@@ -45,8 +49,9 @@ help:
 	@echo "  FILTER=--no-stdlib --no-external - Only local functions"
 	@echo ""
 	@echo "Examples:"
-	@echo "  make graphs                           # Generate all graphs with everything"
-	@echo "  make graphs FILTER=--no-stdlib        # Generate graphs without stdlib"
+	@echo "  make graphs                           # Generate DOT graphs"
+	@echo "  make grapheasy FILTER=--no-stdlib     # Generate Graph::Easy format without stdlib"
+	@echo "  make ascii FILTER='--no-stdlib --no-external'  # ASCII art with only local functions"
 	@echo "  make images FILTER='--no-stdlib --no-external'  # PNG with only local functions"
 
 # Build CMT files from source
@@ -73,6 +78,44 @@ library_example.dot: library_example.cmt
 graphs: $(CMT_FILES) $(DOT_FILES)
 	@echo "All DOT graphs generated successfully!"
 
+# Generate Graph::Easy file for example.ml
+example.txt: example.cmt
+	@echo "Generating Graph::Easy format for $(EXAMPLE_FUNC) in example.ml..."
+	@$(CG_TOOL) --format grapheasy $(FILTER) $(EXAMPLE_FUNC) $< > $@ 2>/dev/null
+
+# Generate Graph::Easy file for external_example.ml
+external_example.txt: external_example.cmt
+	@echo "Generating Graph::Easy format for $(EXTERNAL_FUNC) in external_example.ml..."
+	@$(CG_TOOL) --format grapheasy $(FILTER) $(EXTERNAL_FUNC) $< > $@ 2>/dev/null
+
+# Generate Graph::Easy file for library_example.ml
+library_example.txt: library_example.cmt
+	@echo "Generating Graph::Easy format for $(LIBRARY_FUNC) in library_example.ml..."
+	@$(CG_TOOL) --format grapheasy $(FILTER) $(LIBRARY_FUNC) $< > $@ 2>/dev/null
+
+# Generate all Graph::Easy files
+grapheasy: $(CMT_FILES) $(GRAPHEASY_FILES)
+	@echo "All Graph::Easy files generated successfully!"
+
+# Generate ASCII art from Graph::Easy file using graph-easy tool
+%.ascii: %.txt
+	@echo "Generating ASCII art for $<..."
+	@if command -v graph-easy >/dev/null 2>&1; then \
+		graph-easy $< > $@; \
+	else \
+		echo "Error: graph-easy tool not found. Install with: cpan Graph::Easy" >&2; \
+		echo "Falling back to plain text format..." >&2; \
+		cp $< $@; \
+	fi
+
+# Generate all ASCII art files
+ascii: grapheasy $(ASCII_FILES)
+	@echo "All ASCII art files generated successfully!"
+	@if ! command -v graph-easy >/dev/null 2>&1; then \
+		echo "Note: graph-easy tool not installed. Files contain Graph::Easy text format." >&2; \
+		echo "Install with: cpan Graph::Easy" >&2; \
+	fi
+
 # Generate PNG from DOT
 %.png: %.dot
 	@echo "Generating PNG for $<..."
@@ -94,7 +137,7 @@ svg: graphs $(SVG_FILES)
 # Clean generated files
 clean:
 	@echo "Cleaning generated files..."
-	@rm -f *.cmi *.cmt *.cmx *.o *.dot *.png *.svg
+	@rm -f *.cmi *.cmt *.cmx *.o *.dot *.txt *.ascii *.png *.svg
 	@echo "Clean complete!"
 
 # Show what would be generated
@@ -102,5 +145,7 @@ info:
 	@echo "Source files: $(SOURCES)"
 	@echo "CMT files: $(CMT_FILES)"
 	@echo "DOT files: $(DOT_FILES)"
+	@echo "Graph::Easy files: $(GRAPHEASY_FILES)"
+	@echo "ASCII art files: $(ASCII_FILES)"
 	@echo "PNG files: $(PNG_FILES)"
 	@echo "SVG files: $(SVG_FILES)"
