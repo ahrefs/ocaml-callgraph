@@ -24,15 +24,15 @@ from OCaml source code. It analyzes compiled type annotation (.cmt) files to
 trace function calls and generates graphviz-compatible DOT output for visualization.
 
 Features:
-- Recursive call graph traversal starting from a specified function
+- Function-centric analysis: Start from a named function and recursively follow call chain
+- Dynamic external library detection: Automatically queries opam switch to detect ALL installed packages
 - Configurable filtering of standard library and external dependencies
-- Support for detecting calls across modules
+- Clean output separation: Debug logs to stderr, DOT graph to stdout
 - DOT format output for easy visualization with graphviz
-- Separate debug logs (stderr) and graph output (stdout)
+- Handles cycles gracefully with visited function tracking
 
-The tool provides two implementations:
-- A compiler-libs based version for direct CMT analysis
-- A prototype using merlin-lib for enhanced IDE-like analysis capabilities")
+The tool uses compiler-libs for AST traversal and dynamically queries the opam
+environment at runtime, making it work with any OCaml project and any external libraries.")
  (depends
   (ocaml (>= 4.14))
   (dune (>= 3.16)))

@@ -1,7 +1,7 @@
 # Makefile for building call graph examples
 
 # Tool location (relative to examples/ directory)
-CG_TOOL := ../_build/default/bin/merlin_callgraph_simple.exe
+CG_TOOL := ../_build/default/bin/main.exe
 
 # OCaml compiler
 OCAMLOPT := ocamlopt
