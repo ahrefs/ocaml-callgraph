@@ -1,5 +1,5 @@
 (* Simplified Merlin-based call graph analyzer
-   
+
    This version uses a simpler approach that works with the available merlin setup.
    It combines merlin's environment lookup with compiler-libs for AST traversal.
 *)
@@ -51,14 +51,14 @@ let is_external_library_function name =
       String.sub name 0 (String.length prefix) = prefix) external_prefixes
 
 (* Simple add functions that don't check structure (used for basic filtering) *)
-let add_node_simple name = 
+let add_node_simple name =
   Hashtbl.replace nodes name ()
 
 let add_edge_simple ~src ~dst =
   add_node_simple src;
   add_node_simple dst;
   let set = match Hashtbl.find_opt edges src with
-    | Some s -> s 
+    | Some s -> s
     | None -> SSet.empty
   in
   Hashtbl.replace edges src (SSet.add dst set)
@@ -66,7 +66,7 @@ let add_edge_simple ~src ~dst =
 (* Helper to extract function calls from a typed expression *)
 let extract_calls_from_expr expr =
   let calls = ref [] in
-  
+
   let rec traverse_expr expr =
     match expr.Typedtree.exp_desc with
     | Texp_apply (fn, args) ->
@@ -76,15 +76,15 @@ let extract_calls_from_expr expr =
             let function_name = Path.name path in
             calls := function_name :: !calls;
             traverse_expr fn;
-            List.iter (function 
-              | _, None -> () 
+            List.iter (function
+              | _, None -> ()
               | _, Some arg -> traverse_expr arg) args
-        | _ -> 
+        | _ ->
             traverse_expr fn;
-            List.iter (function 
-              | _, None -> () 
+            List.iter (function
+              | _, None -> ()
               | _, Some arg -> traverse_expr arg) args)
-    
+
     | Texp_let (_, vbs, body) ->
         List.iter (fun vb -> traverse_expr vb.Typedtree.vb_expr) vbs;
         traverse_expr body
@@ -114,8 +114,8 @@ let extract_calls_from_expr expr =
         List.iter traverse_expr es
     | Texp_record { fields; extended_expression; _ } ->
         Array.iter (fun (_, fld) ->
-          match fld with 
-          | Typedtree.Kept _ -> () 
+          match fld with
+          | Typedtree.Kept _ -> ()
           | Typedtree.Overridden (_, e) -> traverse_expr e) fields;
         Option.iter traverse_expr extended_expression
     | Texp_field (e, _, _) -> traverse_expr e
@@ -127,7 +127,7 @@ let extract_calls_from_expr expr =
     | Texp_letexception (_, body) -> traverse_expr body
     | _ -> ()
   in
-  
+
   traverse_expr expr;
   List.rev !calls
 
@@ -171,7 +171,7 @@ let process_cmt_file function_name cmt_file =
           else begin
             visited_functions := SSet.add fname !visited_functions;
             eprintf "Analyzing function: %s\n%!" fname;
-            
+
             (* Find the function definition *)
             match find_function_in_structure fname structure with
             | Some expr ->
@@ -205,14 +205,14 @@ let process_cmt_file function_name cmt_file =
                 eprintf "  Function %s not found in current file\n%!" fname
           end
         in
-        
+
         analyze_function function_name
-        
+
     | Interface _ -> eprintf "Skipping interface file\n"
-    | Packed _ -> eprintf "Skipping packed file\n"  
+    | Packed _ -> eprintf "Skipping packed file\n"
     | Partial_implementation _ -> eprintf "Skipping partial implementation\n"
     | Partial_interface _ -> eprintf "Skipping partial interface\n"
-    
+
   with exn ->
     eprintf "Error processing %s: %s\n" cmt_file (Printexc.to_string exn)
 
@@ -221,15 +221,15 @@ let emit_dot () =
   print_endline "digraph CallGraph {";
   print_endline "  rankdir=LR;";
   print_endline "  node [shape=box, style=filled, fillcolor=lightblue];";
-  
+
   (* Output all nodes *)
   Hashtbl.iter (fun n _ -> printf "  \"%s\";\n" n) nodes;
-  
+
   (* Output all edges *)
   Hashtbl.iter (fun src dsts ->
     SSet.iter (fun dst -> printf "  \"%s\" -> \"%s\";\n" src dst) dsts
   ) edges;
-  
+
   print_endline "}"
 
 let usage_msg = "Usage: merlin_callgraph_simple [--no-stdlib] [--no-external] <function_name> <file.cmt>"
@@ -237,7 +237,7 @@ let usage_msg = "Usage: merlin_callgraph_simple [--no-stdlib] [--no-external] <f
 let () =
   let args = Array.to_list Sys.argv in
   let args = List.tl args in (* Remove program name *)
-  
+
   let rec parse_args = function
     | "--no-stdlib" :: rest ->
         include_stdlib := false;
@@ -258,21 +258,21 @@ let () =
         eprintf "%s\n" usage_msg;
         exit 2
   in
-  
+
   if List.length args = 0 then begin
     eprintf "%s\n" usage_msg;
     exit 2
   end;
-  
+
   let function_name, cmt_file = parse_args args in
-  
+
   if not (Sys.file_exists cmt_file) then begin
     eprintf "Error: File %s does not exist\n" cmt_file;
     eprintf "Make sure to compile your OCaml source with -bin-annot flag to generate .cmt files\n";
     exit 1
   end;
-  
+
   eprintf "Building call graph starting from function '%s' in file '%s'\n%!" function_name cmt_file;
-  
+
   process_cmt_file function_name cmt_file;
   emit_dot ()
