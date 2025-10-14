@@ -4,6 +4,8 @@ Static analysis tool for generating function call graphs from OCaml source code.
 
 This tool analyzes compiled type annotation (`.cmt`) files to trace function calls and generates graphviz-compatible DOT output for visualization.
 
+**New**: [Emacs integration](#emacs-integration) with interactive jump-to-definition!
+
 ## Features
 
 - **Function-centric analysis**: Start from a named function and recursively follow the call chain
@@ -102,6 +104,7 @@ Options:
   --no-stdlib       Exclude Stdlib.* functions (List.map, Printf.printf, +, -, etc.)
   --no-external     Exclude external opam packages (dynamically detected from opam switch)
   --format FORMAT   Output format: 'dot' (default) or 'grapheasy'
+  --emit-locations  Emit function location information to stderr (file:line:col)
   --help, -h        Show help message
 
 Formats:
@@ -128,7 +131,57 @@ cg --no-stdlib --no-external process_request server.cmt | dot -Tpng > graph.png
 
 # For simple graphs, Graph::Easy format provides nice ASCII art
 cg --format grapheasy --no-stdlib simple_function file.cmt | graph-easy
+
+# Emit location metadata for editor integration (jump-to-definition)
+cg --emit-locations my_function file.cmt 2> locations.txt > graph.dot
 ```
+
+### Location Metadata
+
+The `--emit-locations` flag outputs function location information to stderr in the format:
+```
+function_name:file:line:col
+```
+
+This metadata can be used for editor integration, allowing jump-to-definition functionality when viewing call graphs. Location output is separated to stderr so it doesn't interfere with the graph output on stdout.
+
+**Example**:
+```bash
+# Capture both graph and locations
+cg --emit-locations my_function file.cmt > graph.dot 2> locations.txt
+
+# The locations file will contain:
+# my_function:file.ml:10:4
+# helper_function:file.ml:5:4
+# process_data:file.ml:15:4
+```
+
+## Emacs Integration
+
+An Emacs package is provided for interactive call graph viewing with jump-to-definition support.
+
+**Features**:
+- View call graphs in Emacs buffer
+- Click on function names to jump to definitions
+- Toggle filtering with hotkeys (`s` for stdlib, `e` for external)
+- Automatic location tracking
+
+**Quick start**:
+```elisp
+;; In ~/.emacs.d/init.el
+(add-to-list 'load-path "/path/to/ocaml-callgraph/emacs")
+(require 'ocaml-callgraph)
+
+;; Optional: Add keybinding
+(global-set-key (kbd "C-c g") 'ocaml-callgraph-generate)
+```
+
+**Usage**:
+```
+M-x ocaml-callgraph-generate RET function-name RET file.cmt RET
+```
+
+See [emacs/EMACS.md](emacs/EMACS.md) for detailed installation and usage instructions.
 
 ## Examples
 

@@ -16,16 +16,28 @@ module SMap = Map.Make(String)
 (* Output format type *)
 type output_format = DOT | GraphEasy
 
+(* Location information for a function *)
+type location_info = {
+  file: string;
+  line: int;
+  col: int;
+}
+
 (* Configuration flags *)
 let include_stdlib = ref true
 let include_external = ref true
 let output_format = ref DOT
+let emit_locations = ref false
 
 (* Call graph state *)
 let edges : (string, SSet.t) Hashtbl.t = Hashtbl.create 257
 let nodes : (string, unit) Hashtbl.t = Hashtbl.create 257
 let visited_functions = ref SSet.empty
 let starting_function = ref ""
+let source_file = ref ""  (* The .ml file being analyzed *)
+
+(* Location tracking: function_name -> location_info *)
+let locations : (string, location_info) Hashtbl.t = Hashtbl.create 257
 
 (* Helper to check if a function is from stdlib *)
 let is_stdlib_function name =
@@ -159,7 +171,7 @@ let extract_calls_from_expr expr =
   traverse_expr expr;
   List.rev !calls
 
-(* Find function definition in a structure *)
+(* Find function definition in a structure and capture location *)
 let rec find_function_in_structure function_name structure =
   let rec find_in_items items =
     match items with
@@ -172,7 +184,19 @@ let rec find_function_in_structure function_name structure =
               | Tpat_var (id, _, _) -> String.equal (Ident.name id) function_name
               | _ -> false) vbs in
             (match found with
-            | Some vb -> Some vb.Typedtree.vb_expr
+            | Some vb ->
+                (* Capture location information *)
+                let loc = vb.Typedtree.vb_pat.pat_loc in
+                let pos = loc.Location.loc_start in
+                if !emit_locations && !source_file <> "" then begin
+                  let loc_info = {
+                    file = !source_file;
+                    line = pos.Lexing.pos_lnum;
+                    col = pos.Lexing.pos_cnum - pos.Lexing.pos_bol;
+                  } in
+                  Hashtbl.replace locations function_name loc_info
+                end;
+                Some vb.Typedtree.vb_expr
             | None -> find_in_items rest)
         | Tstr_module { mb_expr; _ } ->
             (* Also search inside modules *)
@@ -190,6 +214,15 @@ let rec find_function_in_structure function_name structure =
 let process_cmt_file function_name cmt_file =
   try
     let cmt = Cmt_format.read_cmt cmt_file in
+
+    (* Extract source file name from CMT *)
+    (match cmt.cmt_sourcefile with
+    | Some sf -> source_file := sf
+    | None ->
+        (* Fallback: derive from .cmt filename *)
+        let base = Filename.chop_extension cmt_file in
+        source_file := base ^ ".ml");
+
     match cmt.cmt_annots with
     | Implementation structure ->
         (* Recursive function to analyze a function and build call graph *)
@@ -280,6 +313,17 @@ let emit_graph_easy () =
     ) dsts
   ) edges
 
+(* Emit locations file if requested *)
+let emit_locations_file () =
+  if !emit_locations then begin
+    (* Output to stderr so it doesn't mix with graph output *)
+    eprintf "\n=== Function Locations ===\n";
+    Hashtbl.iter (fun fname loc ->
+      eprintf "%s:%s:%d:%d\n" fname loc.file loc.line loc.col
+    ) locations;
+    eprintf "=== End Locations ===\n\n"
+  end
+
 (* Emit output in the configured format *)
 let emit_output () =
   match !output_format with
@@ -307,16 +351,22 @@ let () =
             eprintf "Error: Unknown format '%s'. Valid formats: dot, grapheasy\n" fmt;
             exit 2);
         parse_args rest
+    | "--emit-locations" :: rest ->
+        emit_locations := true;
+        parse_args rest
     | "--help" :: _ | "-h" :: _ ->
         printf "%s\n" usage_msg;
         printf "\nOptions:\n";
         printf "  --no-stdlib       Exclude standard library (Stdlib.*) functions from the call graph\n";
         printf "  --no-external     Exclude external opam library functions (dynamically detected from opam switch)\n";
         printf "  --format FORMAT   Output format: 'dot' (default) or 'grapheasy'\n";
+        printf "  --emit-locations  Emit function location information to stderr\n";
         printf "  --help, -h        Show this help message\n";
         printf "\nFormats:\n";
         printf "  dot               Graphviz DOT format (default)\n";
         printf "  grapheasy         Graph::Easy text format\n";
+        printf "\nLocation Format:\n";
+        printf "  function_name:file:line:col\n";
         exit 0
     | function_name :: cmt_file :: [] ->
         (function_name, cmt_file)
@@ -344,4 +394,5 @@ let () =
   starting_function := function_name;
 
   process_cmt_file function_name cmt_file;
+  emit_locations_file ();
   emit_output ()
