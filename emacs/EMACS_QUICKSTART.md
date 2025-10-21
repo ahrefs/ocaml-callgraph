@@ -33,14 +33,17 @@ Add to `~/.emacs.d/init.el`:
 1. Compile your OCaml code with `-bin-annot`:
    ```bash
    ocamlopt -bin-annot -c myfile.ml  # Generates myfile.cmt
+   # Or use dune (automatically generates .cmt files)
+   dune build
    ```
 
-2. In Emacs:
+2. In Emacs, open your OCaml file and place cursor inside any function:
    ```
    C-c g                    # Or M-x ocaml-callgraph-generate
-   Function name: main      # Enter function to analyze
-   CMT file: myfile.cmt     # Select the .cmt file
    ```
+   **That's it!** The function name and CMT file are automatically inferred.
+
+   **Manual override**: Use `C-u C-c g` to manually enter function name and CMT file.
 
 3. In the call graph buffer:
    - **Click** or press **RET** on any function name → jumps to definition
@@ -58,11 +61,17 @@ dune build
 ```
 
 ```
-# Emacs: View call graph
-C-c g
-Function name: process_request
-CMT file: _build/default/src/server.cmt
+# Emacs: Open your OCaml file
+C-x C-f src/server.ml
 
+# Move cursor inside the process_request function
+# (anywhere inside the function body)
+
+# Generate call graph
+C-c g
+
+# That's it! The function name (process_request) and CMT file
+# (_build/default/src/server.cmt) are automatically inferred.
 # Now click on any function in the graph to jump to its definition!
 ```
 
@@ -75,6 +84,19 @@ CMT file: _build/default/src/server.cmt
 | `s` | Toggle stdlib filter |
 | `e` | Toggle external library filter |
 | `q` | Quit |
+
+## How Automatic Inference Works
+
+**Function Name**: Searches backward from cursor for the nearest `let` or `let rec` declaration at the beginning of a line. Works with:
+- Simple functions: `let foo x = ...`
+- Recursive functions: `let rec bar x = ...`
+- Functions with underscores: `let process_request data = ...`
+
+**CMT File Location**: Searches in this order:
+1. Same directory as the `.ml` file
+2. `_build/default/` directory (recursively, for dune projects)
+
+If inference fails, you'll be prompted to enter the information manually.
 
 ## Troubleshooting
 

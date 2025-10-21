@@ -46,16 +46,18 @@ Add to `~/.emacs.d/init.el`:
 1. Compile OCaml code with `-bin-annot`:
    ```bash
    ocamlopt -bin-annot -c myfile.ml
+   # Or use dune: dune build
    ```
 
-2. In Emacs:
+2. In Emacs, open your .ml file and place cursor inside a function:
    ```
    M-x ocaml-callgraph-generate RET
-   Function name: my_function RET
-   CMT file: myfile.cmt RET
    ```
+   **Function name and CMT file are automatically inferred!**
 
 3. Click or press RET on any function name to jump to its definition!
+
+4. **Manual mode**: Use `C-u M-x ocaml-callgraph-generate` to manually specify function and CMT file
 
 ## Documentation
 
@@ -77,7 +79,9 @@ emacs --batch -l emacs/test-emacs-integration.el
 
 ## Features
 
+- ✓ **Automatic inference** - Function name and CMT file detected automatically
 - ✓ Interactive call graph viewing in Emacs
+- ✓ ASCII art rendering with `graph-easy`
 - ✓ Click-to-jump to function definitions
 - ✓ Toggle stdlib/external filtering with hotkeys
 - ✓ Automatic location tracking from CMT files

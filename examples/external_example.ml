@@ -1,25 +1,32 @@
-(* Example with external function calls *)
-open Printf
+(* Example demonstrating external library calls *)
+(* Uses the Str library for regular expressions *)
 
-let local_helper x = x + 1
+(* Local helper function *)
+let is_valid_email email =
+  let pattern = Str.regexp "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$" in
+  Str.string_match pattern email 0
 
-let another_local y = y * 2
+(* Function that processes a string using Str functions *)
+let extract_domain email =
+  if is_valid_email email then
+    let at_index = Str.search_forward (Str.regexp "@") email 0 in
+    Some (Str.string_after email (at_index + 1))
+  else
+    None
 
-(* This function calls both local and external functions *)
-let mixed_function input =
-  let processed = local_helper input in
-  let doubled = another_local processed in
-  (* This calls external printf function *)
-  printf "Result: %d\n" doubled;
-  doubled
+(* Function that combines local and external calls *)
+let sanitize_email email =
+  let trimmed = String.trim email in
+  let lowercased = String.lowercase_ascii trimmed in
+  match extract_domain lowercased with
+  | Some domain ->
+      let normalized = Str.global_replace (Str.regexp "\\.+") "." domain in
+      Printf.sprintf "valid: %s (domain: %s)" lowercased normalized
+  | None ->
+      "invalid email"
 
-(* Function that calls List module functions (external) *)
-let list_processor items =
-  let filtered = List.filter (fun x -> x > 0) items in
-  let mapped = List.map local_helper filtered in  
-  List.fold_left (+) 0 mapped
-
-let main_caller () =
-  let result1 = mixed_function 5 in
-  let result2 = list_processor [1; 2; -3; 4] in
-  result1 + result2
+(* Main function demonstrating the call chain *)
+let process_email_list emails =
+  List.map sanitize_email emails
+  |> List.filter (fun s -> not (Str.string_match (Str.regexp "^invalid") s 0))
+  |> String.concat "\n"

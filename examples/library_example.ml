@@ -16,7 +16,7 @@ let caller_of_stdlib items =
   Printf.printf "Filtered %d items\n" len;
   String.concat "," (List.map string_of_int filtered)
 
-(* Mixed function calling both local and stdlib *)  
+(* Mixed function calling both local and stdlib *)
 let mixed_caller data =
   let processed = caller_of_locals data in
   let result = caller_of_stdlib [processed; processed + 1] in

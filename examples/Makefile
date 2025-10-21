@@ -22,7 +22,7 @@ SVG_FILES := $(SOURCES:.ml=.svg)
 
 # Functions to analyze (one per file)
 EXAMPLE_FUNC := complex_function
-EXTERNAL_FUNC := main_caller
+EXTERNAL_FUNC := sanitize_email
 LIBRARY_FUNC := mixed_caller
 
 .PHONY: all clean graphs grapheasy ascii images svg help build

@@ -102,17 +102,25 @@ You can customize the following variables:
 
 ```bash
 ocamlopt -bin-annot -c myfile.ml
+# Or use dune (automatically generates .cmt files)
+dune build
 ```
 
-2. In Emacs, run:
+2. In Emacs, open your OCaml source file and place the cursor inside any function
+
+3. Run:
 
 ```
 M-x ocaml-callgraph-generate RET
 ```
 
-3. Enter the function name to analyze (e.g., `main_function`)
+**That's it!** The function name and CMT file location are automatically inferred.
 
-4. Select the `.cmt` file (e.g., `myfile.cmt`)
+**Automatic Inference**:
+- **Function name**: Detected from the nearest `let` or `let rec` declaration
+- **CMT file**: Found by searching the same directory or `_build/default/` (for dune projects)
+
+**Manual Override**: Use `C-u M-x ocaml-callgraph-generate` to manually enter function name and CMT file path
 
 ### Navigating the Call Graph
 
@@ -129,9 +137,10 @@ Once the call graph is displayed, you can:
 ### Example Session
 
 ```
-1. M-x ocaml-callgraph-generate RET
-2. Function name: complex_function RET
-3. CMT file: examples/example.cmt RET
+1. Open examples/example.ml
+2. Move cursor inside the complex_function (anywhere in its body)
+3. M-x ocaml-callgraph-generate RET
+   (Function name and CMT file are automatically inferred!)
 
 The call graph buffer opens showing beautiful ASCII art:
 
@@ -172,11 +181,19 @@ Both formats are fully interactive!
 
 ### `ocaml-callgraph-generate`
 
-Main entry point. Prompts for function name and CMT file, then generates and displays the call graph.
+Main entry point. Automatically infers function name from cursor position and finds the CMT file.
 
+**Automatic mode** (default):
 ```
 M-x ocaml-callgraph-generate
 ```
+Infers function name and CMT file location automatically.
+
+**Manual mode** (with prefix argument):
+```
+C-u M-x ocaml-callgraph-generate
+```
+Prompts for function name and CMT file path.
 
 ### `ocaml-callgraph-regenerate` (bound to `g`)
 
@@ -196,17 +213,20 @@ Jump to the definition of the function at point.
 
 ## How It Works
 
-1. **Generate graph**: Runs `cg --format grapheasy --emit-locations function_name file.cmt`
-2. **Parse locations**: Extracts function location metadata from stderr
-3. **Display graph**: Shows the Graph::Easy format in a special buffer
-4. **Make clickable**: Adds text properties to function names with location info
-5. **Jump on click**: Opens the source file and navigates to the exact line/column
+1. **Infer function name**: Searches forward from buffer start for `let` declarations, finds the one containing the cursor
+2. **Find CMT file**: Searches same directory as `.ml` file, then `_build/default/` recursively
+3. **Generate graph**: Runs `cg --format grapheasy --emit-locations function_name file.cmt`
+4. **Parse locations**: Extracts function location metadata from stderr
+5. **Render ASCII art**: Pipes Graph::Easy format through `graph-easy` for beautiful output
+6. **Display graph**: Shows the rendered graph in a special buffer
+7. **Make clickable**: Adds text properties to function names with location info
+8. **Jump on click**: Opens the source file and navigates to the exact line/column
 
 ## Workflow Integration
 
 ### With `dune`
 
-If you're using dune, you can easily generate CMT files:
+If you're using dune, CMT files are generated automatically:
 
 ```bash
 dune build
@@ -214,7 +234,12 @@ dune build
 
 Then in Emacs:
 ```
-M-x ocaml-callgraph-generate RET my_function RET _build/default/src/myfile.cmt RET
+# Open your .ml file
+C-x C-f src/myfile.ml
+
+# Place cursor inside a function
+# Run call graph (automatically finds _build/default/src/myfile.cmt)
+M-x ocaml-callgraph-generate
 ```
 
 ### Quick Access Keybinding

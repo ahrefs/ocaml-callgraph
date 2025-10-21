@@ -14,14 +14,28 @@
 ;; It runs the `cg` tool to generate call graphs and displays them in a special
 ;; buffer where you can click on function names to jump to their definitions.
 ;;
+;; Features:
+;;   - Automatic function name inference from cursor position
+;;   - Automatic CMT file discovery in _build/default/
+;;   - ASCII art rendering with graph-easy
+;;   - Click-to-jump to function definitions
+;;   - Toggle stdlib/external filtering with hotkeys
+;;
 ;; Usage:
-;;   M-x ocaml-callgraph-generate RET function-name RET cmt-file RET
+;;   1. Open an OCaml file and place cursor inside a function
+;;   2. M-x ocaml-callgraph-generate RET
+;;   3. Function name and CMT file are automatically inferred
+;;
+;; Manual override (with prefix arg):
+;;   C-u M-x ocaml-callgraph-generate RET function-name RET cmt-file RET
 ;;
 ;; In the call graph buffer:
 ;;   - Click on a function name to jump to its definition
 ;;   - RET on a function name to jump to its definition
-;;   - q to quit the call graph buffer
 ;;   - g to regenerate the graph
+;;   - s to toggle stdlib filtering
+;;   - e to toggle external library filtering
+;;   - q to quit the call graph buffer
 
 ;;; Code:
 
@@ -76,6 +90,60 @@ If nil, displays the raw Graph::Easy text format."
 (defvar-local ocaml-callgraph--cmt-file nil
   "The CMT file used to generate the current call graph.")
 
+(defvar-local ocaml-callgraph--project-root nil
+  "The project root directory for resolving relative file paths.")
+
+;;; Automatic Inference
+
+(defun ocaml-callgraph--infer-function-name ()
+  "Infer the function name at point in an OCaml buffer.
+Looks for 'let' or 'let rec' declarations."
+  (save-excursion
+    (let ((original-point (point))
+          (found-func nil))
+      ;; Search forward from beginning for all top-level functions
+      (goto-char (point-min))
+      (while (re-search-forward "^let\\s-+\\(rec\\s-+\\)?\\([a-zA-Z_][a-zA-Z0-9_']*\\)" nil t)
+        (let ((func-name (match-string 2))
+              (func-start (match-beginning 0))
+              (func-end (match-end 0)))
+          ;; If the cursor is past the start of this function
+          (when (>= original-point func-start)
+            ;; This could be our function, but check if there's another one after
+            (setq found-func func-name))))
+      found-func)))
+
+(defun ocaml-callgraph--find-cmt-file (ml-file)
+  "Find the corresponding .cmt file for ML-FILE.
+Searches in:
+1. Same directory as ML-FILE
+2. _build/default/ directory (for dune projects)
+3. Project subdirectories"
+  (when ml-file
+    (let* ((base-name (file-name-sans-extension (file-name-nondirectory ml-file)))
+           (cmt-name (concat base-name ".cmt"))
+           ;; For dune executables: dune__exe__Modulename.cmt
+           (exe-cmt-name (concat "dune__exe__" (capitalize base-name) ".cmt"))
+           (ml-dir (file-name-directory ml-file))
+           (same-dir-cmt (expand-file-name cmt-name ml-dir)))
+      (cond
+       ;; Check same directory first
+       ((file-exists-p same-dir-cmt)
+        same-dir-cmt)
+       ;; Check _build/default if in a dune project
+       (t
+        (let ((project-root (locate-dominating-file ml-file "dune-project")))
+          (when project-root
+            (let ((build-dir (expand-file-name "_build/default" project-root)))
+              (when (file-directory-p build-dir)
+                ;; Search for library .cmt first, then executable .cmt
+                (or (car (directory-files-recursively build-dir
+                                                     (concat "^" (regexp-quote cmt-name) "$")
+                                                     nil nil t))
+                    (car (directory-files-recursively build-dir
+                                                     (concat "^" (regexp-quote exe-cmt-name) "$")
+                                                     nil nil t))))))))))))
+
 ;;; Location Parsing
 
 (defun ocaml-callgraph--parse-locations (stderr-output)
@@ -105,7 +173,8 @@ Handles Graph::Easy format [ function_name ], ASCII boxes, and plain text."
   (save-excursion
     (let ((line (buffer-substring-no-properties
                  (line-beginning-position)
-                 (line-end-position))))
+                 (line-end-position)))
+          (col (current-column)))
       ;; Try different patterns to find function name
       (cond
        ;; Pattern 1: Inside brackets [ function_name ]
@@ -116,33 +185,33 @@ Handles Graph::Easy format [ function_name ], ASCII boxes, and plain text."
        ((string-match "\\[[ \t]*\\([a-zA-Z0-9_]+\\)[ \t]*\\]" line)
         (match-string 1 line))
        ;; Pattern 3: Inside ASCII box | function_name |
-       ((string-match "^[ \t]*|[ \t]+\\([a-zA-Z0-9_]+\\)[ \t]+|" line)
-        (match-string 1 line))
-       ;; Pattern 4: Get all known functions on current and surrounding lines
-       ;; This handles multi-line ASCII boxes
+       ;; Check which function name is at the cursor position
        (t
         (let ((func-name nil)
-              (search-lines (list line)))
-          ;; Add previous and next lines for context
-          (save-excursion
-            (when (zerop (forward-line -1))
-              (push (buffer-substring-no-properties
-                     (line-beginning-position)
-                     (line-end-position))
-                    search-lines))
-            (goto-char (line-beginning-position))
-            (when (zerop (forward-line 2))
-              (push (buffer-substring-no-properties
-                     (line-beginning-position)
-                     (line-end-position))
-                    search-lines)))
-          ;; Search for known function names in these lines
-          (dolist (line search-lines)
-            (dolist (loc ocaml-callgraph--locations)
-              (when (and (not func-name)
-                         (string-match (regexp-quote (car loc)) line))
-                (setq func-name (car loc)))))
-          (or func-name (thing-at-point 'word t))))))))
+              (closest-match nil)
+              (min-distance most-positive-fixnum))
+          ;; Search for all known function names on the current line
+          (dolist (loc ocaml-callgraph--locations)
+            (let ((name (car loc))
+                  (pos 0))
+              ;; Find all occurrences of this function name in the line
+              (while (string-match (regexp-quote name) line pos)
+                (let* ((match-start (match-beginning 0))
+                       (match-end (match-end 0))
+                       (distance (min (abs (- col match-start))
+                                     (abs (- col match-end)))))
+                  ;; If cursor is within or very close to this match, use it
+                  (when (and (>= col match-start)
+                            (<= col match-end))
+                    (setq closest-match name
+                          min-distance 0))
+                  ;; Otherwise track the closest match
+                  (when (and (null closest-match)
+                            (< distance min-distance))
+                    (setq closest-match name
+                          min-distance distance)))
+                (setq pos (match-end 0)))))
+          (or closest-match (thing-at-point 'word t))))))))
 
 ;;; Jump to Definition
 
@@ -152,14 +221,19 @@ Handles Graph::Easy format [ function_name ], ASCII boxes, and plain text."
   (let* ((func-name (ocaml-callgraph--extract-function-at-point))
          (location (and func-name (cdr (assoc func-name ocaml-callgraph--locations)))))
     (if location
-        (let ((file (nth 0 location))
-              (line (nth 1 location))
-              (col (nth 2 location)))
-          (find-file-other-window file)
+        (let* ((file (nth 0 location))
+               (line (nth 1 location))
+               (col (nth 2 location))
+               ;; Resolve file path relative to project root
+               (absolute-file (if (and ocaml-callgraph--project-root
+                                      (not (file-name-absolute-p file)))
+                                  (expand-file-name file ocaml-callgraph--project-root)
+                                file)))
+          (find-file-other-window absolute-file)
           (goto-char (point-min))
           (forward-line (1- line))
           (forward-char col)
-          (message "Jumped to %s at %s:%d:%d" func-name file line col))
+          (message "Jumped to %s at %s:%d:%d" func-name absolute-file line col))
       (message "No location information for function: %s" (or func-name "unknown")))))
 
 ;;; Call Graph Generation
@@ -214,9 +288,9 @@ Returns the ASCII art string, or nil if graph-easy is not available."
 
 ;;; Buffer Management
 
-(defun ocaml-callgraph--setup-buffer (function-name cmt-file graph-text locations)
+(defun ocaml-callgraph--setup-buffer (function-name cmt-file graph-text locations project-root)
   "Setup the call graph buffer with GRAPH-TEXT and LOCATIONS.
-FUNCTION-NAME and CMT-FILE are stored for regeneration."
+FUNCTION-NAME, CMT-FILE, and PROJECT-ROOT are stored for regeneration and jumping."
   (let* ((buffer (get-buffer-create "*OCaml Call Graph*"))
          (ascii-text (ocaml-callgraph--render-ascii graph-text))
          (display-text (or ascii-text graph-text)))
@@ -228,7 +302,8 @@ FUNCTION-NAME and CMT-FILE are stored for regeneration."
       (ocaml-callgraph-mode)
       (setq ocaml-callgraph--locations locations
             ocaml-callgraph--function-name function-name
-            ocaml-callgraph--cmt-file cmt-file)
+            ocaml-callgraph--cmt-file cmt-file
+            ocaml-callgraph--project-root project-root)
       ;; Make function names clickable
       (ocaml-callgraph--make-functions-clickable))
     buffer))
@@ -255,25 +330,55 @@ FUNCTION-NAME and CMT-FILE are stored for regeneration."
 
 ;;;###autoload
 (defun ocaml-callgraph-generate (function-name cmt-file)
-  "Generate and display call graph for FUNCTION-NAME in CMT-FILE."
+  "Generate and display call graph for FUNCTION-NAME in CMT-FILE.
+When called interactively from an OCaml buffer, automatically infers:
+- Function name from cursor position (nearest 'let' declaration)
+- CMT file location from _build/default/ directory
+
+With prefix argument, prompts for function name and CMT file."
   (interactive
-   (list (read-string "Function name: ")
-         (read-file-name "CMT file: " nil nil t nil
-                        (lambda (name) (string-suffix-p ".cmt" name)))))
+   (if current-prefix-arg
+       ;; With prefix arg: prompt for everything
+       (list (read-string "Function name: ")
+             (read-file-name "CMT file: " nil nil t nil
+                            (lambda (name) (string-suffix-p ".cmt" name))))
+     ;; Without prefix arg: try to infer
+     (let* ((inferred-func (ocaml-callgraph--infer-function-name))
+            (current-file (buffer-file-name))
+            (inferred-cmt (and current-file
+                              (ocaml-callgraph--find-cmt-file current-file)))
+            (func-name (or inferred-func
+                          (read-string "Function name (could not infer): ")))
+            (cmt-file (or inferred-cmt
+                         (read-file-name "CMT file (could not find in _build): " nil nil t nil
+                                        (lambda (name) (string-suffix-p ".cmt" name))))))
+       (when inferred-func
+         (message "Inferred function: %s" inferred-func))
+       (when inferred-cmt
+         (message "Found CMT file: %s" inferred-cmt))
+       (list func-name cmt-file))))
   (message "Generating call graph for %s..." function-name)
   (let* ((result (ocaml-callgraph--generate-graph function-name cmt-file))
          (graph-text (car result))
          (stderr-text (cdr result))
-         (locations (ocaml-callgraph--parse-locations stderr-text)))
-    (if locations
-        (progn
-          (pop-to-buffer (ocaml-callgraph--setup-buffer function-name cmt-file
-                                                        graph-text locations))
+         (locations (ocaml-callgraph--parse-locations stderr-text))
+         ;; Find project root from CMT file or current buffer
+         ;; expand-file-name ensures ~ is expanded to absolute path
+         (project-root (expand-file-name
+                        (or (and cmt-file (locate-dominating-file cmt-file "dune-project"))
+                            (and (buffer-file-name) (locate-dominating-file (buffer-file-name) "dune-project"))
+                            default-directory))))
+    (let* ((buffer (ocaml-callgraph--setup-buffer function-name cmt-file
+                                                   graph-text locations project-root))
+           ;; Display buffer in another window, like magit does
+           (window (display-buffer buffer)))
+      ;; Select the window to make it visible and focused
+      (when window
+        (select-window window))
+      (if locations
           (message "Call graph generated. %d functions found. Click or press RET on function names to jump."
-                   (length locations)))
-      (pop-to-buffer (ocaml-callgraph--setup-buffer function-name cmt-file
-                                                    graph-text nil))
-      (message "Call graph generated (no location information available)"))))
+                   (length locations))
+        (message "Call graph generated (no location information available)")))))
 
 (defun ocaml-callgraph-regenerate ()
   "Regenerate the current call graph."
