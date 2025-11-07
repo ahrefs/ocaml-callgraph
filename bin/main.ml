@@ -14,7 +14,7 @@ module SSet = Set.Make(String)
 module SMap = Map.Make(String)
 
 (* Output format type *)
-type output_format = DOT | GraphEasy
+type output_format = DOT | GraphEasy | Org
 
 (* Location information for a function *)
 type location_info = {
@@ -128,15 +128,12 @@ let extract_calls_from_expr expr =
     | Texp_let (_, vbs, body) ->
         List.iter (fun vb -> traverse_expr vb.Typedtree.vb_expr) vbs;
         traverse_expr body
-    | Texp_function (_, f_body) ->
-        (match f_body with
-        | Tfunction_body e -> traverse_expr e
-        | Tfunction_cases { cases; _ } ->
-            List.iter (fun c -> traverse_expr c.Typedtree.c_rhs) cases)
-    | Texp_match (e, cases, _, _) ->
+    | Texp_function { cases; _ } ->
+        List.iter (fun c -> traverse_expr c.Typedtree.c_rhs) cases
+    | Texp_match (e, cases, _) ->
         traverse_expr e;
         List.iter (fun c -> traverse_expr c.Typedtree.c_rhs) cases
-    | Texp_try (e, cases, _) ->
+    | Texp_try (e, cases) ->
         traverse_expr e;
         List.iter (fun c -> traverse_expr c.Typedtree.c_rhs) cases
     | Texp_sequence (e1, e2) ->
@@ -160,7 +157,7 @@ let extract_calls_from_expr expr =
         Option.iter traverse_expr extended_expression
     | Texp_field (e, _, _) -> traverse_expr e
     | Texp_setfield (e1, _, _, e2) -> traverse_expr e1; traverse_expr e2
-    | Texp_assert (e, _) | Texp_lazy e -> traverse_expr e
+    | Texp_assert e | Texp_lazy e -> traverse_expr e
     | Texp_send (e, _) -> traverse_expr e
     | Texp_variant (_, e_opt) -> Option.iter traverse_expr e_opt
     | Texp_letmodule (_, _, _, _, body) -> traverse_expr body
@@ -181,7 +178,7 @@ let rec find_function_in_structure function_name structure =
         | Tstr_value (_, vbs) ->
             let found = List.find_opt (fun vb ->
               match vb.Typedtree.vb_pat.pat_desc with
-              | Tpat_var (id, _, _) -> String.equal (Ident.name id) function_name
+              | Tpat_var (id, _) -> String.equal (Ident.name id) function_name
               | _ -> false) vbs in
             (match found with
             | Some vb ->
@@ -313,6 +310,102 @@ let emit_graph_easy () =
     ) dsts
   ) edges
 
+(* Find .cmt file automatically from .ml file *)
+let find_cmt_from_ml ml_file =
+  let base_name = Filename.basename (Filename.chop_extension ml_file) in
+  let ml_dir = Filename.dirname ml_file in
+  let cmt_name = base_name ^ ".cmt" in
+  (* For dune executables: dune__exe__Modulename.cmt *)
+  let exe_cmt_name = "dune__exe__" ^ String.capitalize_ascii base_name ^ ".cmt" in
+  
+  (* Try to find dune-project first (prefer dune builds) *)
+  let rec find_dune_project dir =
+    let dune_project = Filename.concat dir "dune-project" in
+    if Sys.file_exists dune_project then
+      Some dir
+    else if dir = "/" || dir = "." then
+      None
+    else
+      find_dune_project (Filename.dirname dir)
+  in
+  
+  match find_dune_project ml_dir with
+  | Some project_root ->
+      let build_dir = Filename.concat project_root "_build/default" in
+      if Sys.file_exists build_dir then begin
+        (* Search for .cmt file in _build directory *)
+        let rec search_cmt dir =
+          try
+            let entries = Sys.readdir dir in
+            let found = ref None in
+            Array.iter (fun entry ->
+              if !found = None then
+                let path = Filename.concat dir entry in
+                if Sys.is_directory path && entry <> "." && entry <> ".." then
+                  match search_cmt path with
+                  | Some f -> found := Some f
+                  | None -> ()
+                else if entry = cmt_name || entry = exe_cmt_name then
+                  found := Some path
+            ) entries;
+            !found
+          with _ -> None
+        in
+        match search_cmt build_dir with
+        | Some cmt -> Some cmt
+        | None ->
+            (* Fallback to same directory if not found in _build *)
+            let same_dir_cmt = Filename.concat ml_dir cmt_name in
+            if Sys.file_exists same_dir_cmt then Some same_dir_cmt else None
+      end else begin
+        (* No _build directory, try same directory *)
+        let same_dir_cmt = Filename.concat ml_dir cmt_name in
+        if Sys.file_exists same_dir_cmt then Some same_dir_cmt else None
+      end
+  | None ->
+      (* No dune project, try same directory *)
+      let same_dir_cmt = Filename.concat ml_dir cmt_name in
+      if Sys.file_exists same_dir_cmt then Some same_dir_cmt else None
+
+(* Output call graph in Org-mode format *)
+let emit_org () =
+  (* Helper to generate org-mode link for a function *)
+  let make_org_link fname =
+    match Hashtbl.find_opt locations fname with
+    | Some loc ->
+        sprintf "[[file:%s::%d][%s]]" loc.file loc.line fname
+    | None -> fname
+  in
+
+  (* Recursive function to emit org tree with cycle detection *)
+  let rec emit_org_tree fname depth path_visited =
+    (* Create heading prefix based on depth *)
+    let stars = String.make (max 1 depth) '*' in
+    let link = make_org_link fname in
+    printf "%s %s\n" stars link;
+
+    (* Check if this function has callees *)
+    match Hashtbl.find_opt edges fname with
+    | Some callees ->
+        (* Iterate through callees *)
+        SSet.iter (fun callee ->
+          (* Check for cycles - if callee is already in current path, don't recurse *)
+          if SSet.mem callee path_visited then
+            (* Show cycle indicator *)
+            printf "%s %s (cycle)\n" (String.make (max 1 (depth + 1)) '*') callee
+          else
+            (* Recurse into callee *)
+            emit_org_tree callee (depth + 1) (SSet.add callee path_visited)
+        ) callees
+    | None -> ()
+  in
+
+  (* Start from the starting function *)
+  if !starting_function <> "" && Hashtbl.mem nodes !starting_function then
+    emit_org_tree !starting_function 1 (SSet.singleton !starting_function)
+  else
+    eprintf "Warning: Starting function not found in call graph\n"
+
 (* Emit locations file if requested *)
 let emit_locations_file () =
   if !emit_locations then begin
@@ -329,8 +422,9 @@ let emit_output () =
   match !output_format with
   | DOT -> emit_dot ()
   | GraphEasy -> emit_graph_easy ()
+  | Org -> emit_org ()
 
-let usage_msg = "Usage: cg [OPTIONS] <function_name> <file.cmt>"
+let usage_msg = "Usage: cg [OPTIONS] <function_name> <file.cmt|file.ml>"
 
 let () =
   let args = Array.to_list Sys.argv in
@@ -347,8 +441,9 @@ let () =
         (match String.lowercase_ascii fmt with
         | "dot" -> output_format := DOT
         | "grapheasy" | "graph-easy" -> output_format := GraphEasy
+        | "org" -> output_format := Org
         | _ ->
-            eprintf "Error: Unknown format '%s'. Valid formats: dot, grapheasy\n" fmt;
+            eprintf "Error: Unknown format '%s'. Valid formats: dot, grapheasy, org\n" fmt;
             exit 2);
         parse_args rest
     | "--emit-locations" :: rest ->
@@ -359,12 +454,17 @@ let () =
         printf "\nOptions:\n";
         printf "  --no-stdlib       Exclude standard library (Stdlib.*) functions from the call graph\n";
         printf "  --no-external     Exclude external opam library functions (dynamically detected from opam switch)\n";
-        printf "  --format FORMAT   Output format: 'dot' (default) or 'grapheasy'\n";
+        printf "  --format FORMAT   Output format: 'dot' (default), 'grapheasy', or 'org'\n";
         printf "  --emit-locations  Emit function location information to stderr\n";
         printf "  --help, -h        Show this help message\n";
         printf "\nFormats:\n";
         printf "  dot               Graphviz DOT format (default)\n";
         printf "  grapheasy         Graph::Easy text format\n";
+        printf "  org               Org-mode hierarchical tree with jump-to-definition links\n";
+        printf "\nInput File:\n";
+        printf "  You can provide either a .cmt file directly or a .ml file.\n";
+        printf "  When given a .ml file, the tool automatically searches for the\n";
+        printf "  corresponding .cmt file in the _build/default/ directory.\n";
         printf "\nLocation Format:\n";
         printf "  function_name:file:line:col\n";
         exit 0
@@ -380,7 +480,28 @@ let () =
     exit 2
   end;
 
-  let function_name, cmt_file = parse_args args in
+  let function_name, input_file = parse_args args in
+
+  (* Determine if input is .cmt or .ml file and find corresponding .cmt *)
+  let cmt_file =
+    if Filename.check_suffix input_file ".cmt" then
+      input_file
+    else if Filename.check_suffix input_file ".ml" then begin
+      eprintf "Searching for .cmt file corresponding to %s...\n%!" input_file;
+      match find_cmt_from_ml input_file with
+      | Some cmt ->
+          eprintf "Found .cmt file: %s\n%!" cmt;
+          cmt
+      | None ->
+          eprintf "Error: Could not find .cmt file for %s\n" input_file;
+          eprintf "Please ensure the project is built with: dune build\n";
+          eprintf "Or provide the .cmt file path directly\n";
+          exit 1
+    end else begin
+      (* Assume it's a .cmt file even without extension *)
+      input_file
+    end
+  in
 
   if not (Sys.file_exists cmt_file) then begin
     eprintf "Error: File %s does not exist\n" cmt_file;
@@ -392,6 +513,10 @@ let () =
 
   (* Store the starting function name for Graph::Easy root annotation *)
   starting_function := function_name;
+
+  (* Automatically enable location emission for org format (needed for links) *)
+  if !output_format = Org then
+    emit_locations := true;
 
   process_cmt_file function_name cmt_file;
   emit_locations_file ();

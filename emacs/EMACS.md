@@ -5,10 +5,12 @@ This package provides interactive call graph visualization in Emacs with jump-to
 ## Features
 
 - **ASCII art rendering** - Beautiful box-and-arrow graphs rendered with `graph-easy`
+- **Org-mode hierarchical trees** - Foldable, navigable org-mode call graphs
 - **Interactive graph viewing** - View call graphs in a special Emacs buffer
 - **Click to jump** - Click on any function name to jump to its definition
 - **Keyboard navigation** - Press RET on a function to jump to definition
 - **Dynamic filtering** - Toggle stdlib/external library filtering with hotkeys
+- **Automatic inference** - Function names and .cmt files detected automatically
 - **Graph regeneration** - Refresh the graph after filter changes
 
 ## Installation
@@ -63,7 +65,9 @@ cp -r emacs ~/.emacs.d/ocaml-callgraph
 ```elisp
 (use-package ocaml-callgraph
   :load-path "path/to/ocaml-callgraph/emacs"
-  :commands (ocaml-callgraph-generate)
+  :commands (ocaml-callgraph-generate ocaml-callgraph-generate-org)
+  :bind (("C-c g g" . ocaml-callgraph-generate)
+         ("C-c g o" . ocaml-callgraph-generate-org))
   :config
   ;; Customize defaults
   (setq ocaml-callgraph-filter-stdlib t)
@@ -92,6 +96,11 @@ You can customize the following variables:
 
 ;; Filter external libraries by default (default: nil)
 (setq ocaml-callgraph-filter-external nil)
+
+;; Directory for saving org-mode call graphs (default: nil = project root)
+(setq ocaml-callgraph-org-directory nil)
+;; Or set to a specific directory:
+;; (setq ocaml-callgraph-org-directory "~/org/callgraphs")
 ```
 
 ## Usage
@@ -181,7 +190,7 @@ Both formats are fully interactive!
 
 ### `ocaml-callgraph-generate`
 
-Main entry point. Automatically infers function name from cursor position and finds the CMT file.
+Interactive call graph viewer with ASCII art rendering. Automatically infers function name from cursor position and finds the CMT file.
 
 **Automatic mode** (default):
 ```
@@ -194,6 +203,56 @@ Infers function name and CMT file location automatically.
 C-u M-x ocaml-callgraph-generate
 ```
 Prompts for function name and CMT file path.
+
+### `ocaml-callgraph-generate-org`
+
+Generate and open an org-mode hierarchical call graph. Automatically infers function name and CMT file.
+
+**Features**:
+- Creates a foldable, hierarchical tree structure
+- Each function is a clickable org-mode link (`[[file:path.ml::line][function]]`)
+- Saved to project root as `callgraph-<function-name>.org`
+- Perfect for documentation and navigation
+
+**Automatic mode** (default):
+```
+M-x ocaml-callgraph-generate-org
+```
+Infers function name and CMT file location automatically.
+
+**Manual mode** (with prefix argument):
+```
+C-u M-x ocaml-callgraph-generate-org
+```
+Prompts for function name and CMT file path.
+
+**Suggested keybinding**:
+```elisp
+(global-set-key (kbd "C-c g o") 'ocaml-callgraph-generate-org)
+```
+
+**Example org-mode output**:
+```org
+#+TITLE: Call Graph for complex_function
+#+DATE: 2025-01-07 10:30
+
+* Call Graph
+
+* [[file:examples/example.ml::21][complex_function]]
+** [[file:examples/example.ml::5][another_helper]]
+** [[file:examples/example.ml::3][helper_function]]
+** [[file:examples/example.ml::11][main_function]]
+*** [[file:examples/example.ml::5][another_helper]]
+*** [[file:examples/example.ml::7][recursive_func]]
+**** [[file:examples/example.ml::3][helper_function]]
+**** recursive_func (cycle)
+```
+
+**Org-mode navigation**:
+- **TAB**: Fold/unfold current heading
+- **Shift+TAB**: Cycle global visibility
+- **C-c C-o** or click: Jump to function definition
+- **C-c C-b**: Go back to previous location
 
 ### `ocaml-callgraph-regenerate` (bound to `g`)
 
@@ -259,7 +318,56 @@ Add a keybinding for quick access:
 
 ## Troubleshooting
 
-### "No location information for function: X"
+### Quick Diagnostics
+
+Run the diagnostic command to check your setup:
+
+```
+M-x ocaml-callgraph-diagnose
+```
+
+This will display:
+- Whether the `cg` executable is found and executable
+- Current buffer and project information  
+- Directory permissions (to check for write access)
+- Configuration settings
+- Inferred function name and CMT file location
+- Specific suggestions for fixing detected issues
+
+### Common Issues
+
+#### "Permission denied" Error
+
+**Causes**:
+1. `cg` executable not found or not executable
+2. Project directory not writable  
+3. CMT file not accessible
+
+**Solutions**:
+```elisp
+;; Option 1: Install the tool
+;; In terminal: cd /path/to/ocaml-callgraph && dune install
+
+;; Option 2: Set full path to executable
+(setq ocaml-callgraph-executable "/path/to/ocaml-callgraph/_build/default/bin/main.exe")
+
+;; Option 3: Set custom org directory (if project root isn't writable)
+(setq ocaml-callgraph-org-directory "~/Documents/callgraphs")
+```
+
+The tool now automatically falls back to the temp directory if the project root isn't writable.
+
+#### "Cannot find executable 'cg'"
+
+The tool is not installed or not in PATH.
+
+**Fix**:
+```bash
+cd /path/to/ocaml-callgraph
+dune install
+```
+
+#### "No location information for function: X"
 
 This means the function was not found in the current `.cmt` file. Possible reasons:
 
@@ -267,12 +375,15 @@ This means the function was not found in the current `.cmt` file. Possible reaso
 2. The function is from an external library
 3. The CMT file doesn't contain the function definition
 
-### "Failed to generate call graph"
+#### "Failed to generate call graph"
 
-Check that:
-1. The `cg` executable is in your PATH or `ocaml-callgraph-executable` is set correctly
-2. The CMT file exists and was generated with `-bin-annot`
-3. The function name is spelled correctly
+Run diagnostics first: `M-x ocaml-callgraph-diagnose`
+
+Common fixes:
+1. Ensure `cg` is in PATH: `which cg`
+2. Rebuild project: `dune build`
+3. Check function name spelling
+4. Verify CMT file exists: `find _build -name "*.cmt"`
 
 ### Testing the installation
 
@@ -287,6 +398,10 @@ You should see:
 ```
 ✓ All tests completed successfully!
 ```
+
+### More Help
+
+For detailed troubleshooting steps, see [TROUBLESHOOTING.md](../TROUBLESHOOTING.md).
 
 ## Advanced Usage
 

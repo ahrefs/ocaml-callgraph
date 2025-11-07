@@ -3,8 +3,8 @@
 ;; Copyright (C) 2025 Koon Wen Lee
 
 ;; Author: Koon Wen Lee
-;; Version: 0.1.0
-;; Package-Requires: ((emacs "25.1"))
+;; Version: 0.2.0
+;; Package-Requires: ((emacs "25.1") (hierarchy "0.7.0"))
 ;; Keywords: ocaml, tools, call-graph
 ;; URL: https://github.com/koonwen/ocaml-callgraph
 
@@ -15,23 +15,28 @@
 ;; buffer where you can click on function names to jump to their definitions.
 ;;
 ;; Features:
+;;   - Hierarchical tree view with the `hierarchy` package (recommended)
+;;   - ASCII art rendering with graph-easy
+;;   - Org-mode export for documentation
 ;;   - Automatic function name inference from cursor position
 ;;   - Automatic CMT file discovery in _build/default/
-;;   - ASCII art rendering with graph-easy
 ;;   - Click-to-jump to function definitions
 ;;   - Toggle stdlib/external filtering with hotkeys
+;;   - Foldable tree nodes (TAB to fold/unfold)
 ;;
 ;; Usage:
 ;;   1. Open an OCaml file and place cursor inside a function
-;;   2. M-x ocaml-callgraph-generate RET
+;;   2. M-x ocaml-callgraph-generate-hierarchy RET  (recommended)
+;;      or M-x ocaml-callgraph-generate RET  (ASCII art)
+;;      or M-x ocaml-callgraph-generate-org RET  (org-mode file)
 ;;   3. Function name and CMT file are automatically inferred
 ;;
 ;; Manual override (with prefix arg):
-;;   C-u M-x ocaml-callgraph-generate RET function-name RET cmt-file RET
+;;   C-u M-x ocaml-callgraph-generate-hierarchy RET function-name RET cmt-file RET
 ;;
-;; In the call graph buffer:
-;;   - Click on a function name to jump to its definition
-;;   - RET on a function name to jump to its definition
+;; In the hierarchy tree buffer:
+;;   - Click or RET on a function name to jump to its definition
+;;   - TAB to fold/unfold the current node
 ;;   - g to regenerate the graph
 ;;   - s to toggle stdlib filtering
 ;;   - e to toggle external library filtering
@@ -40,6 +45,8 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'hierarchy)
+(require 'wid-edit)
 
 ;;; Customization
 
@@ -77,6 +84,13 @@ If nil, displays the raw Graph::Easy text format."
 (defcustom ocaml-callgraph-graph-easy-executable "graph-easy"
   "Path to the graph-easy executable."
   :type 'string
+  :group 'ocaml-callgraph)
+
+(defcustom ocaml-callgraph-org-directory nil
+  "Directory where org-mode call graphs are saved.
+If nil, uses the project root or current directory."
+  :type '(choice (const :tag "Project root" nil)
+                 (directory :tag "Custom directory"))
   :group 'ocaml-callgraph)
 
 ;;; Internal Variables
@@ -240,12 +254,14 @@ Handles Graph::Easy format [ function_name ], ASCII boxes, and plain text."
 
 (defun ocaml-callgraph--build-command (function-name cmt-file)
   "Build the command to run cg for FUNCTION-NAME in CMT-FILE."
-  (let ((args (copy-sequence ocaml-callgraph-default-args)))
+  (let* ((executable-path (or (executable-find ocaml-callgraph-executable)
+                             (error "Cannot find executable '%s'" ocaml-callgraph-executable)))
+         (args (copy-sequence ocaml-callgraph-default-args)))
     (when ocaml-callgraph-filter-stdlib
       (setq args (append args '("--no-stdlib"))))
     (when ocaml-callgraph-filter-external
       (setq args (append args '("--no-external"))))
-    (append (list ocaml-callgraph-executable)
+    (append (list executable-path)  ; Use full path
             args
             (list function-name cmt-file))))
 
@@ -325,6 +341,370 @@ FUNCTION-NAME, CMT-FILE, and PROJECT-ROOT are stored for regeneration and jumpin
                    'mouse-face 'highlight
                    'help-echo (format "Jump to %s (click or RET)" func-name)
                    'ocaml-callgraph-function func-name))))))))
+
+;;; Diagnostic Functions
+
+(defun ocaml-callgraph-diagnose ()
+  "Diagnose common issues with ocaml-callgraph setup."
+  (interactive)
+  (with-output-to-temp-buffer "*OCaml CallGraph Diagnostics*"
+    (princ "=== OCaml Call Graph Diagnostics ===\n\n")
+    
+    ;; Check executable
+    (princ (format "Executable path: %s\n" ocaml-callgraph-executable))
+    (let ((exe-path (executable-find ocaml-callgraph-executable)))
+      (if exe-path
+          (progn
+            (princ (format "✓ Executable found at: %s\n" exe-path))
+            (princ (format "  Permissions: %s\n" (file-modes exe-path))))
+        (princ (format "✗ Executable NOT found in PATH\n"))))
+    (princ "\n")
+    
+    ;; Check current buffer
+    (princ (format "Current buffer: %s\n" (buffer-name)))
+    (princ (format "Buffer file: %s\n" (or (buffer-file-name) "none")))
+    (when (buffer-file-name)
+      (let* ((project-root-raw (locate-dominating-file (buffer-file-name) "dune-project"))
+             (project-root (and project-root-raw (expand-file-name project-root-raw))))
+        (if project-root
+            (progn
+              (princ (format "Project root (from SOURCE file): %s\n" project-root))
+              (when (not (string= project-root-raw project-root))
+                (princ (format "  (expanded from: %s)\n" project-root-raw)))
+              (princ (format "  Writable: %s\n" (if (file-writable-p project-root) "yes" "no")))
+              (princ (format "  This is where org files will be saved (not in _build/)\n")))
+          (princ (format "Project root (from SOURCE file): not found\n")))))
+    (princ "\n")
+    
+    ;; Check org directory
+    (princ (format "Org directory setting: %s\n" (or ocaml-callgraph-org-directory "nil (use project root)")))
+    (when ocaml-callgraph-org-directory
+      (princ (format "  Exists: %s\n" (if (file-directory-p ocaml-callgraph-org-directory) "yes" "no")))
+      (princ (format "  Writable: %s\n" (if (file-writable-p ocaml-callgraph-org-directory) "yes" "no"))))
+    (princ "\n")
+    
+    ;; Check filters
+    (princ (format "Filter stdlib: %s\n" ocaml-callgraph-filter-stdlib))
+    (princ (format "Filter external: %s\n" ocaml-callgraph-filter-external))
+    (princ "\n")
+    
+    ;; Try to infer function
+    (when (and (buffer-file-name) (string-suffix-p ".ml" (buffer-file-name)))
+      (let ((func (ocaml-callgraph--infer-function-name)))
+        (princ (format "Inferred function: %s\n" (or func "none"))))
+      (let ((cmt (ocaml-callgraph--find-cmt-file (buffer-file-name))))
+        (princ (format "Found CMT file: %s\n" (or cmt "none")))))
+    
+    (princ "\n=== Suggestions ===\n")
+    (unless (executable-find ocaml-callgraph-executable)
+      (princ "- Install the cg tool: dune install\n")
+      (princ "- Or set full path: (setq ocaml-callgraph-executable \"/path/to/cg\")\n"))
+    (when (and (buffer-file-name) 
+               (locate-dominating-file (buffer-file-name) "dune-project")
+               (not (file-writable-p (locate-dominating-file (buffer-file-name) "dune-project"))))
+      (princ "- Project root is not writable. Set custom directory:\n")
+      (princ "  (setq ocaml-callgraph-org-directory \"~/org/callgraphs\")\n"))))
+
+;;; Org-mode Generation
+
+(defun ocaml-callgraph--generate-org (function-name cmt-file)
+  "Generate org-mode call graph for FUNCTION-NAME in CMT-FILE.
+Returns the org-mode text as a string."
+  ;; Get the full executable path
+  (let ((executable-path (executable-find ocaml-callgraph-executable)))
+    (unless executable-path
+      (error "Cannot find executable '%s'. Make sure it's installed and in PATH" 
+             ocaml-callgraph-executable))
+    
+    ;; Build command in correct order: executable, filters, format, args
+    ;; IMPORTANT: Use append, not push+nreverse, to maintain correct order
+    (let* ((filter-args (append
+                         (when ocaml-callgraph-filter-stdlib '("--no-stdlib"))
+                         (when ocaml-callgraph-filter-external '("--no-external"))))
+           (command (append (list executable-path)
+                           filter-args
+                           (list "--format" "org" function-name cmt-file)))
+           (stderr-file (make-temp-file "ocaml-callgraph-stderr")))
+    
+    (unwind-protect
+        (with-temp-buffer
+          (let* ((exit-code (apply #'call-process
+                                  (car command) nil (list t stderr-file) nil (cdr command)))
+                 (stdout (buffer-string))
+                 (stderr (with-temp-buffer
+                          (insert-file-contents stderr-file)
+                          (buffer-string))))
+            (if (= exit-code 0)
+                stdout
+              (error "Failed to generate org-mode call graph (exit code %d):\nCommand: %s\nStderr: %s\nStdout: %s" 
+                     exit-code 
+                     (mapconcat 'identity command " ")
+                     stderr
+                     stdout))))
+        (when (file-exists-p stderr-file)
+          (delete-file stderr-file))))))
+
+;;;###autoload
+(defun ocaml-callgraph-generate-org (function-name cmt-file)
+  "Generate and open org-mode call graph for FUNCTION-NAME in CMT-FILE.
+When called interactively from an OCaml buffer, automatically infers:
+- Function name from cursor position (nearest 'let' declaration)
+- CMT file location from _build/default/ directory
+
+With prefix argument, prompts for function name and CMT file."
+  (interactive
+   (if current-prefix-arg
+       ;; With prefix arg: prompt for everything
+       (list (read-string "Function name: ")
+             (read-file-name "CMT file: " nil nil t nil
+                            (lambda (name) (string-suffix-p ".cmt" name))))
+     ;; Without prefix arg: try to infer
+     (let* ((inferred-func (ocaml-callgraph--infer-function-name))
+            (current-file (buffer-file-name))
+            (inferred-cmt (and current-file
+                              (ocaml-callgraph--find-cmt-file current-file)))
+            (func-name (or inferred-func
+                          (read-string "Function name (could not infer): ")))
+            (cmt-file (or inferred-cmt
+                         (read-file-name "CMT file (could not find in _build): " nil nil t nil
+                                        (lambda (name) (string-suffix-p ".cmt" name))))))
+       (when inferred-func
+         (message "Inferred function: %s" inferred-func))
+       (when inferred-cmt
+         (message "Found CMT file: %s" inferred-cmt))
+       (list func-name cmt-file))))
+  
+  (message "Generating org-mode call graph for %s..." function-name)
+  (condition-case err
+      (let* ((org-text (ocaml-callgraph--generate-org function-name cmt-file))
+             ;; Determine output directory - use SOURCE file location, NOT cmt file!
+             ;; CMT files are often in _build which may have restrictive permissions
+             (project-root-raw (or ocaml-callgraph-org-directory
+                                  (and (buffer-file-name) 
+                                       (locate-dominating-file (buffer-file-name) "dune-project"))
+                                  ;; Last resort: use current directory
+                                  default-directory))
+             ;; CRITICAL: Expand ~ and relative paths to absolute paths
+             (project-root (expand-file-name project-root-raw))
+             ;; Ensure directory exists and is writable
+             (output-dir (if (and project-root 
+                                 (file-directory-p project-root)
+                                 (file-writable-p project-root))
+                            project-root
+                          ;; Fallback to temp directory if project root isn't writable
+                          (progn
+                            (message "Warning: %s is not writable, using temporary directory" project-root)
+                            temporary-file-directory)))
+             ;; Create filename
+             (org-filename (expand-file-name 
+                           (format "callgraph-%s.org" function-name)
+                           output-dir)))
+        
+        ;; Write org file
+        (with-temp-file org-filename
+          (insert (format "#+TITLE: Call Graph for %s\n" function-name))
+          (insert (format "#+DATE: %s\n" (format-time-string "%Y-%m-%d %H:%M")))
+          (insert (format "#+PROPERTY: header-args :eval never\n\n"))
+          (insert (format "* Call Graph\n\n"))
+          (insert org-text))
+        
+        ;; Open the org file
+        (find-file org-filename)
+        (org-mode)
+        (goto-char (point-min))
+        (message "Org-mode call graph saved to: %s" org-filename))
+    (error
+     (message "Error generating org-mode call graph: %s" (error-message-string err))
+     (error "Failed to generate org-mode call graph: %s" (error-message-string err)))))
+
+;;; Hierarchy Tree Display
+
+(defun ocaml-callgraph--parse-org-to-hierarchy (org-text)
+  "Parse ORG-TEXT into a hierarchy structure.
+Returns (hierarchy . root-item) where root-item is the starting function."
+  (let ((hierarchy (hierarchy-new))
+        (root-item nil)
+        (parent-map (make-hash-table :test 'equal))  ; Map item -> parent
+        (stack '())  ; Stack of (depth . item)
+        (lines (split-string org-text "\n" t)))
+    
+    ;; First pass: build parent relationships
+    (dolist (line lines)
+      (when (string-match "^\\(\\*+\\) \\(.*\\)$" line)
+        (let* ((depth (length (match-string 1 line)))
+               (content (match-string 2 line))
+               ;; Extract function name and location from org link or plain text
+               (item (if (string-match "\\[\\[file:\\([^:]+\\)::\\([0-9]+\\)\\]\\[\\([^]]+\\)\\]\\]" content)
+                         (list :name (match-string 3 content)
+                               :file (match-string 1 content)
+                               :line (string-to-number (match-string 2 content))
+                               :cycle nil)
+                       ;; Handle cycle markers
+                       (if (string-match "\\([^ ]+\\) (cycle)" content)
+                           (list :name (match-string 1 content)
+                                 :cycle t)
+                         (list :name content
+                               :cycle nil)))))
+          
+          ;; Pop stack until we find the parent (depth - 1)
+          (while (and stack (>= (caar stack) depth))
+            (setq stack (cdr stack)))
+          
+          ;; Store parent relationship
+          (if stack
+              (puthash item (cdar stack) parent-map)
+            (setq root-item item))
+          
+          ;; Push current item onto stack
+          (push (cons depth item) stack))))
+    
+    ;; Second pass: build hierarchy using parent map
+    (hierarchy-add-tree hierarchy root-item
+                       (lambda (item)
+                         (let ((parent (gethash item parent-map)))
+                           (when parent (list parent)))))
+    
+    (cons hierarchy root-item)))
+
+(defun ocaml-callgraph--hierarchy-labelfn (item _)
+  "Generate label for hierarchy ITEM."
+  (let ((name (plist-get item :name))
+        (cycle (plist-get item :cycle)))
+    (if cycle
+        (propertize (format "%s (cycle)" name)
+                    'face 'font-lock-comment-face)
+      (propertize name
+                  'face 'link
+                  'mouse-face 'highlight
+                  'help-echo "Click or press RET to jump to definition"))))
+
+(defun ocaml-callgraph--hierarchy-jump ()
+  "Jump to the definition of the function at point in hierarchy view."
+  (interactive)
+  (let* ((widget (widget-at (point)))
+         (item (when widget (widget-get widget :node)))
+         (file (when item (plist-get item :file)))
+         (line (when item (plist-get item :line))))
+    (if (and file line)
+        (progn
+          (find-file-other-window file)
+          (goto-char (point-min))
+          (forward-line (1- line))
+          (message "Jumped to %s at %s:%d" (plist-get item :name) file line))
+      (message "No location information for function at point"))))
+
+(defun ocaml-callgraph--hierarchy-toggle ()
+  "Toggle the hierarchy node at point."
+  (interactive)
+  (let ((widget (widget-at (point))))
+    (when widget
+      (widget-apply widget :action))))
+
+(defvar ocaml-callgraph-hierarchy-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'ocaml-callgraph--hierarchy-jump)
+    (define-key map (kbd "<mouse-1>") #'ocaml-callgraph--hierarchy-jump)
+    (define-key map (kbd "q") #'quit-window)
+    (define-key map (kbd "g") #'ocaml-callgraph-hierarchy-regenerate)
+    (define-key map (kbd "s") #'ocaml-callgraph-toggle-stdlib-filter)
+    (define-key map (kbd "e") #'ocaml-callgraph-toggle-external-filter)
+    (define-key map (kbd "n") #'next-line)
+    (define-key map (kbd "p") #'previous-line)
+    (define-key map (kbd "TAB") #'ocaml-callgraph--hierarchy-toggle)
+    map)
+  "Keymap for `ocaml-callgraph-hierarchy-mode'.")
+
+(define-derived-mode ocaml-callgraph-hierarchy-mode special-mode "OCaml-CallGraph-Tree"
+  "Major mode for viewing OCaml call graphs as hierarchical trees.
+
+\\{ocaml-callgraph-hierarchy-mode-map}"
+  (setq buffer-read-only t))
+
+(defun ocaml-callgraph-hierarchy-regenerate ()
+  "Regenerate the current hierarchy call graph."
+  (interactive)
+  (unless (and ocaml-callgraph--function-name ocaml-callgraph--cmt-file)
+    (user-error "No call graph to regenerate"))
+  (ocaml-callgraph-generate-hierarchy ocaml-callgraph--function-name
+                                      ocaml-callgraph--cmt-file))
+
+;;;###autoload
+(defun ocaml-callgraph-generate-hierarchy (function-name cmt-file)
+  "Generate and display hierarchical tree call graph for FUNCTION-NAME in CMT-FILE.
+When called interactively from an OCaml buffer, automatically infers:
+- Function name from cursor position (nearest 'let' declaration)
+- CMT file location from _build/default/ directory
+
+With prefix argument, prompts for function name and CMT file.
+
+This uses the Emacs hierarchy package to display an interactive,
+foldable tree view of the call graph."
+  (interactive
+   (if current-prefix-arg
+       ;; With prefix arg: prompt for everything
+       (list (read-string "Function name: ")
+             (read-file-name "CMT file: " nil nil t nil
+                            (lambda (name) (string-suffix-p ".cmt" name))))
+     ;; Without prefix arg: try to infer
+     (let* ((inferred-func (ocaml-callgraph--infer-function-name))
+            (current-file (buffer-file-name))
+            (inferred-cmt (and current-file
+                              (ocaml-callgraph--find-cmt-file current-file)))
+            (func-name (or inferred-func
+                          (read-string "Function name (could not infer): ")))
+            (cmt-file (or inferred-cmt
+                         (read-file-name "CMT file (could not find in _build): " nil nil t nil
+                                        (lambda (name) (string-suffix-p ".cmt" name))))))
+       (when inferred-func
+         (message "Inferred function: %s" inferred-func))
+       (when inferred-cmt
+         (message "Found CMT file: %s" inferred-cmt))
+       (list func-name cmt-file))))
+  
+  (message "Generating hierarchical call graph for %s..." function-name)
+  (condition-case err
+      (let* ((org-text (ocaml-callgraph--generate-org function-name cmt-file))
+             (parsed (ocaml-callgraph--parse-org-to-hierarchy org-text))
+             (hierarchy (car parsed))
+             (root-item (cdr parsed))
+             (buffer (get-buffer-create (format "*OCaml Call Graph: %s*" function-name))))
+        
+        (with-current-buffer buffer
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            
+            ;; Store function name and cmt file for regeneration
+            (setq ocaml-callgraph--function-name function-name
+                  ocaml-callgraph--cmt-file cmt-file)
+            
+            ;; Insert header
+            (insert (propertize (format "Call Graph for: %s\n" function-name)
+                               'face 'bold))
+            (insert (propertize (format "CMT file: %s\n\n" cmt-file)
+                               'face 'font-lock-comment-face))
+            (insert (propertize "Keys: RET/click=jump, TAB=fold/unfold, g=refresh, s=toggle stdlib, e=toggle external, q=quit\n\n"
+                               'face 'font-lock-doc-face))
+            
+            ;; Insert the hierarchy tree
+            (widget-create 'hierarchy
+                          :hierarchy hierarchy
+                          :labelfn #'ocaml-callgraph--hierarchy-labelfn)
+            
+            ;; Setup widgets
+            (widget-setup)
+            
+            ;; Enable the mode after widgets are set up
+            (ocaml-callgraph-hierarchy-mode))
+          
+          (goto-char (point-min))
+          (forward-line 4))  ; Move past header
+        
+        ;; Display the buffer
+        (pop-to-buffer buffer)
+        (message "Hierarchical call graph generated. Press TAB to fold/unfold, RET to jump."))
+    (error
+     (message "Error generating hierarchical call graph: %s" (error-message-string err))
+     (error "Failed to generate hierarchical call graph: %s" (error-message-string err)))))
 
 ;;; Interactive Commands
 

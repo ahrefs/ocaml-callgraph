@@ -4,14 +4,15 @@ Static analysis tool for generating function call graphs from OCaml source code.
 
 This tool analyzes compiled type annotation (`.cmt`) files to trace function calls and generates graphviz-compatible DOT output for visualization.
 
-**New**: [Emacs integration](#emacs-integration) with interactive jump-to-definition!
+**New**: [Emacs integration](#emacs-integration) with interactive hierarchical tree view and jump-to-definition!
 
 ## Features
 
 - **Function-centric analysis**: Start from a named function and recursively follow the call chain
+- **Interactive Emacs integration**: Hierarchical tree view with fold/unfold and jump-to-definition
 - **Dynamic external library detection**: Automatically queries opam switch to detect ALL installed packages
 - **Configurable filtering** of standard library and external dependencies
-- **Multiple output formats**: DOT (Graphviz) and Graph::Easy (human-readable text)
+- **Multiple output formats**: DOT (Graphviz), Graph::Easy (human-readable text), and Org-mode (hierarchical tree)
 - **Clean output separation**: Debug logs to stderr, graph to stdout
 - **Pure compiler-libs implementation** - minimal dependencies
 
@@ -43,19 +44,26 @@ This generates `myfile.cmt` which contains the typed AST needed for analysis.
 
 ```bash
 # Basic usage - analyze one function (DOT format by default)
-dune exec -- cg my_function myfile.cmt > graph.dot
+# You can provide either .cmt or .ml file (auto-discovers .cmt in _build/)
+dune exec -- cg my_function myfile.ml > graph.dot
 
 # Filter out stdlib functions for cleaner output
-dune exec -- cg --no-stdlib my_function myfile.cmt > graph.dot
+dune exec -- cg --no-stdlib my_function myfile.ml > graph.dot
 
 # Show only local functions (exclude stdlib and external libraries)
-dune exec -- cg --no-stdlib --no-external my_function myfile.cmt > graph.dot
+dune exec -- cg --no-stdlib --no-external my_function myfile.ml > graph.dot
 
 # Output in Graph::Easy format (ASCII-friendly text format)
-dune exec -- cg --format grapheasy my_function myfile.cmt > graph.txt
+dune exec -- cg --format grapheasy my_function myfile.ml > graph.txt
+
+# Output in Org-mode format for Emacs
+dune exec -- cg --format org --no-stdlib my_function myfile.ml > callgraph.org
 
 # Pipe directly to graphviz (debug logs go to stderr)
-dune exec -- cg --no-stdlib my_function myfile.cmt 2>/dev/null | dot -Tpng > graph.png
+dune exec -- cg --no-stdlib my_function myfile.ml 2>/dev/null | dot -Tpng > graph.png
+
+# You can still use .cmt files directly if needed
+dune exec -- cg my_function _build/default/myfile.cmt > graph.dot
 ```
 
 ### 3. Visualize the Graph
@@ -93,27 +101,59 @@ graph-easy graph.txt --as svg > graph.svg
 
 **Note**: Graph::Easy's ASCII layouter works best for simple, relatively linear call graphs. For complex graphs with many cycles and interconnections, the layouter may give up and not render all nodes/edges. In such cases, use DOT format with Graphviz for better results.
 
+#### Using Org-mode (Emacs)
+
+```bash
+# Generate org-mode hierarchical tree
+cg --format org --no-stdlib my_function file.cmt > callgraph.org
+
+# Open in Emacs
+emacs callgraph.org
+```
+
+The org-mode format creates a hierarchical, foldable tree structure:
+- Click on function links to jump to their definitions
+- Use TAB to fold/unfold sections
+- Navigate with standard org-mode keybindings
+- Cycle detection shows `(cycle)` indicators to prevent infinite recursion
+
+**Example output**:
+```org
+* main [[file:example.ml::10][main]]
+** process_data [[file:example.ml::15][process_data]]
+*** helper_function [[file:example.ml::5][helper_function]]
+** another_helper [[file:example.ml::20][another_helper]]
+*** helper_function [[file:example.ml::5][helper_function]]
+```
+
 ## Usage
 
 The `cg` tool performs function-centric call graph analysis:
 
 ```bash
-cg [OPTIONS] <function_name> <file.cmt>
+cg [OPTIONS] <function_name> <file.cmt|file.ml>
 
 Options:
   --no-stdlib       Exclude Stdlib.* functions (List.map, Printf.printf, +, -, etc.)
   --no-external     Exclude external opam packages (dynamically detected from opam switch)
-  --format FORMAT   Output format: 'dot' (default) or 'grapheasy'
+  --format FORMAT   Output format: 'dot' (default), 'grapheasy', or 'org'
   --emit-locations  Emit function location information to stderr (file:line:col)
   --help, -h        Show help message
 
 Formats:
   dot               Graphviz DOT format (default) - for visualization with graphviz
   grapheasy         Graph::Easy text format - human-readable, can be rendered as ASCII art
+  org               Org-mode hierarchical tree - for Emacs org-mode with jump-to-definition
+
+Input File:
+  You can provide either a .cmt file directly or a .ml file.
+  When given a .ml file, the tool automatically searches for the
+  corresponding .cmt file in the _build/default/ directory.
 ```
 
 **Features**:
 - Starts from a named function and recursively follows call chain
+- **Automatic .cmt discovery**: Provide .ml files, tool finds .cmt in _build/ automatically
 - **Dynamic opam package detection**: Queries your opam switch to detect ALL external libraries
 - Configurable filtering to remove noise from stdlib and external packages
 - Separate debug output (stderr) doesn't pollute graph (stdout)
@@ -123,6 +163,7 @@ Formats:
 **Output Format Recommendations**:
 - **DOT format** (default): Best for all graphs, especially complex ones with cycles. Use with Graphviz for visualization.
 - **Graph::Easy format**: Best for simple, relatively linear call graphs. ASCII art generation works well for small graphs but may fail on complex graphs with many cycles and interconnections.
+- **Org format**: Best for Emacs users. Creates a hierarchical, foldable tree with clickable links to jump to function definitions. Works well with org-mode's navigation features.
 
 **Example**:
 ```bash
@@ -131,6 +172,9 @@ cg --no-stdlib --no-external process_request server.cmt | dot -Tpng > graph.png
 
 # For simple graphs, Graph::Easy format provides nice ASCII art
 cg --format grapheasy --no-stdlib simple_function file.cmt | graph-easy
+
+# Generate org-mode hierarchical tree for Emacs (automatically enables location tracking)
+cg --format org --no-stdlib my_function file.cmt > callgraph.org
 
 # Emit location metadata for editor integration (jump-to-definition)
 cg --emit-locations my_function file.cmt 2> locations.txt > graph.dot
@@ -161,9 +205,13 @@ cg --emit-locations my_function file.cmt > graph.dot 2> locations.txt
 An Emacs package is provided for interactive call graph viewing with jump-to-definition support.
 
 **Features**:
-- View call graphs in Emacs buffer
+- **Hierarchical tree view** with the `hierarchy` package (recommended!)
+- View call graphs in Emacs buffer with ASCII art rendering
+- Generate org-mode call graphs for documentation
 - Click on function names to jump to definitions
+- Fold/unfold tree nodes with TAB
 - Toggle filtering with hotkeys (`s` for stdlib, `e` for external)
+- Automatic function name and .cmt file inference
 - Automatic location tracking
 
 **Quick start**:
@@ -172,16 +220,44 @@ An Emacs package is provided for interactive call graph viewing with jump-to-def
 (add-to-list 'load-path "/path/to/ocaml-callgraph/emacs")
 (require 'ocaml-callgraph)
 
-;; Optional: Add keybinding
-(global-set-key (kbd "C-c g") 'ocaml-callgraph-generate)
+;; Optional: Add keybindings
+(global-set-key (kbd "C-c g h") 'ocaml-callgraph-generate-hierarchy)  ; Hierarchy tree (recommended)
+(global-set-key (kbd "C-c g g") 'ocaml-callgraph-generate)            ; ASCII graph viewer
+(global-set-key (kbd "C-c g o") 'ocaml-callgraph-generate-org)        ; Org-mode file
 ```
 
 **Usage**:
 ```
-M-x ocaml-callgraph-generate RET function-name RET file.cmt RET
+;; Interactive hierarchy tree viewer (RECOMMENDED)
+M-x ocaml-callgraph-generate-hierarchy RET
+
+;; Interactive graph viewer with ASCII art
+M-x ocaml-callgraph-generate RET
+
+;; Org-mode hierarchical call graph (creates a file)
+M-x ocaml-callgraph-generate-org RET
+
+;; All commands automatically infer function name and .cmt file location
+;; Use C-u prefix to manually specify: C-u M-x ocaml-callgraph-generate-hierarchy RET
 ```
 
-See [emacs/EMACS.md](emacs/EMACS.md) for detailed installation and usage instructions.
+**Hierarchy Tree Features** (recommended):
+- Interactive, foldable tree structure (no external files needed)
+- Press TAB to fold/unfold nodes
+- Click or press RET to jump to function definitions
+- Press `g` to regenerate after changing filters
+- Press `s`/`e` to toggle stdlib/external filtering
+- All in a single Emacs buffer - fast and responsive
+
+**Org-mode Features**:
+- Hierarchical, foldable tree structure
+- Click on `[[file:...]]` links to jump to definitions
+- Use TAB to fold/unfold sections
+- Navigate with standard org-mode keybindings
+- Saved to project root as `callgraph-<function-name>.org`
+- Good for documentation and sharing
+
+See [emacs/EMACS.md](emacs/EMACS.md) and [HIERARCHY_FEATURE.md](HIERARCHY_FEATURE.md) for detailed documentation.
 
 ## Examples
 
@@ -243,6 +319,17 @@ Functions defined in your `.cmt` file:
 - `process_data`
 - `handle_request`
 
+
+## Troubleshooting
+
+Having issues? See the [Troubleshooting Guide](TROUBLESHOOTING.md).
+
+**Emacs users**: Run `M-x ocaml-callgraph-diagnose` for quick diagnostics.
+
+Common issues:
+- **Permission denied**: Check executable permissions or set custom org directory
+- **Cannot find executable**: Install with `dune install` or set full path
+- **No .cmt file found**: Run `dune build` first
 
 ## Requirements
 
